@@ -99,6 +99,10 @@ Na primeira vez que abre, o painel mostra o passo a passo, e a criação da cont
 
 Para ver o sistema cheio de dados de exemplo no computador: `npm run seed`, na pasta `api`.
 
+Para uma demonstração completa (agenda, financeiro, WhatsApp de exemplo, documentos), rode em seguida, com a API
+no ar, um PostgreSQL de verdade (o `banco-local` aceita uma conexão só) e, no `.env`, `RITO_CHAVE_SEGREDOS`
+preenchida e `RATE_LIMIT_ESCRITA=1000`: `npm run seed:demo`. Apague esse limite depois. Não use com dados reais.
+
 ## Comandos disponíveis
 
 Na pasta **`api/`**:
@@ -109,6 +113,7 @@ Na pasta **`api/`**:
 | `npm run banco-local` | Banco de desenvolvimento em arquivo, sem instalar PostgreSQL. |
 | `npm test` | Roda os 310 testes, inclusive a bateria de ataque. |
 | `npm run seed` | Preenche um escritório de exemplo. |
+| `npm run seed:demo` | Completa o escritório de exemplo para apresentações. |
 | `npm run backup` / `npm run restaurar` | Backup cifrado do banco e dos documentos, e a volta dele. |
 | `npm run legislacao` | Baixa a base de legislação usada pelas peças. |
 | `npm run segredos:trocar` | Troca a chave que cifra as chaves de API guardadas no banco. |
