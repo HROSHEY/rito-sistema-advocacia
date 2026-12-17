@@ -847,7 +847,7 @@ export function App() {
           </div>
 
           {/* Centro absoluto: Switcher animado Sol + Lua */}
-          <div className="flex items-center justify-center">
+          <div className="hidden sm:flex items-center justify-center">
             <button
               type="button"
               onClick={() => setTemaEscuro((v) => !v)}
@@ -891,10 +891,10 @@ export function App() {
               type="button"
               onClick={() => setPaleta(true)}
               aria-label="Buscar no escritório (⌘K)"
-              className="flex-1 min-w-[120px] sm:flex-initial sm:w-56 lg:w-72 max-w-xs flex items-center gap-2 rounded-full bg-white rito-input border border-black/[0.07] pl-3.5 pr-2 py-2 text-xs text-neutral-400 hover:border-black/20 transition cursor-pointer"
+              className="shrink-0 sm:min-w-[120px] sm:w-56 lg:w-72 max-w-xs flex items-center gap-2 rounded-full bg-white rito-input border border-black/[0.07] pl-2.5 sm:pl-3.5 pr-2.5 sm:pr-2 py-2 text-xs text-neutral-400 hover:border-black/20 transition cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 shrink-0" />
-              <span className="flex-1 text-left truncate">Buscar cliente, processo, prazo…</span>
+              <span className="hidden sm:block flex-1 text-left truncate">Buscar cliente, processo, prazo…</span>
               <span className="hidden lg:inline-block rounded-md bg-[#f5f5f3] rito-chip-suave border border-black/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-neutral-500">⌘K</span>
             </button>
 
