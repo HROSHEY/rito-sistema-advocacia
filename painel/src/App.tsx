@@ -101,7 +101,7 @@ const MENU: ItemMenu[] = [
   { id: 'clientes', rotulo: 'Clientes', grupo: 'atendimento', icone: Users, visivel: () => true },
   { id: 'contatos', rotulo: 'Contatos', grupo: 'atendimento', icone: UserPlus, visivel: () => true },
   { id: 'documentos', rotulo: 'Documentos', grupo: 'atendimento', icone: FileText, visivel: () => true },
-  { id: 'campanhas', rotulo: 'Campanhas', grupo: 'atendimento', icone: Megaphone, visivel: () => true },
+  { id: 'campanhas', rotulo: 'Campanhas', grupo: 'atendimento', icone: Megaphone, visivel: (s) => s.permissoes.admin },
 
   { id: 'processos', rotulo: 'Processos', grupo: 'juridico', icone: Briefcase, visivel: (s) => s.permissoes.juridico },
   { id: 'prazos', rotulo: 'Pra fazer', grupo: 'juridico', icone: CalendarClock, visivel: (s) => s.permissoes.juridico },

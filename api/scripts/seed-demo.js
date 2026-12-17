@@ -26,6 +26,16 @@ async function api(quem, metodo, caminho, corpo) {
   if (caminho === '/api/auth/entrar') cookies[quem] = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
   return j;
 }
+const pdf = (titulo) => {
+  const txt = titulo.normalize('NFD').replace(/[^\x20-\x7e]/g, '').replace(/[()\\]/g, '');
+  const conteudo = `BT /F1 16 Tf 60 760 Td (${txt}) Tj 0 -30 Td /F1 11 Tf (Documento ficticio de demonstracao.) Tj ET`;
+  const objs = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>', `<</Length ${conteudo.length}>>stream\n${conteudo}\nendstream`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'];
+  let s = '%PDF-1.4\n'; const pos = [];
+  objs.forEach((o, i) => { pos.push(s.length); s += `${i + 1} 0 obj${o}endobj\n`; });
+  const x = s.length;
+  s += `xref\n0 6\n0000000000 65535 f \n${pos.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`;
+  return Buffer.from(s).toString('base64');
+};
 const falhas = [];
 async function bloco(nome, fn) { try { await fn(); } catch (e) { falhas.push(`${nome}: ${e.message}`); } }
 
@@ -201,16 +211,6 @@ await bloco('chat', async () => {
 });
 
 await bloco('documentos', async () => {
-  const pdf = (titulo) => {
-    const txt = titulo.normalize('NFD').replace(/[^\x20-\x7e]/g, '').replace(/[()\\]/g, '');
-    const conteudo = `BT /F1 16 Tf 60 760 Td (${txt}) Tj 0 -30 Td /F1 11 Tf (Documento ficticio de demonstracao.) Tj ET`;
-    const objs = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>', `<</Length ${conteudo.length}>>stream\n${conteudo}\nendstream`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'];
-    let s = '%PDF-1.4\n'; const pos = [];
-    objs.forEach((o, i) => { pos.push(s.length); s += `${i + 1} 0 obj${o}endobj\n`; });
-    const x = s.length;
-    s += `xref\n0 6\n0000000000 65535 f \n${pos.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`;
-    return Buffer.from(s).toString('base64');
-  };
   for (const [titulo, n, assinado] of [['Procuração assinada', 0, true], ['Contrato de honorários', 1, true], ['Extratos bancários', 0, false], ['Carteira de trabalho', 3, false], ['Certidão de óbito', 7, false], ['Contrato social', 9, true], ['Laudo médico', 5, false], ['Comprovante de residência', 4, false]]) {
     const p = P.find((x) => x.cli === C[n].id);
     await api('marina', 'POST', '/api/documentos', { titulo, nome_arquivo: `${titulo.normalize('NFD').replace(/[^\w ]/g, '').replace(/ /g, '-').toLowerCase()}.pdf`, conteudo_base64: pdf(titulo), cliente_id: C[n].id, processo_id: p?.id, assinado });
@@ -272,6 +272,21 @@ await bloco('faturas', async () => {
     await api('marina', 'PUT', `/api/casos/${c.id}/cobranca`, { regime: 'por_hora' });
     await api('marina', 'POST', '/api/faturas', { caso_id: c.id, de: dia(-90), ate: dia(0), vencimento: dia(10 + i * 5) });
   }
+});
+
+// certidão fictícia nas intimações (o DJEN não tem certidão de comunicação inventada)
+await bloco('certidões', async () => {
+  const doc = Buffer.from(pdf('Certidao de publicacao'), 'base64');
+  await q(`UPDATE intimacoes SET certidao = $2, certidao_mime = 'application/pdf', certidao_sha256 = encode(sha256($2), 'hex'),
+    certidao_bytes = $3, certidao_baixada_em = now() WHERE conta_id = $1`, [conta, doc, doc.length]);
+});
+
+// WhatsApp de exemplo "conectado" (simulador: nada é enviado de verdade)
+await bloco('WhatsApp', async () => {
+  await api('marina', 'POST', '/api/whatsapp/qr/iniciar', {});
+  await new Promise((r) => setTimeout(r, 4000));
+  const { conectado } = await api('marina', 'POST', '/api/whatsapp/qr/consultar', {});
+  if (!conectado) throw new Error('o simulador não conectou');
 });
 
 await db.end();

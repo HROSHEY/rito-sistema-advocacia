@@ -66,7 +66,7 @@ export async function montarJurimetria(u, { agora = Date.now() } = {}) {
       count(*)::int AS total, count(*) FILTER (WHERE arquivado_em IS NULL)::int AS ativos
     FROM processos GROUP BY 1 ORDER BY total DESC, tribunal`);
 
-  const porClasse = await linhas(`SELECT classe_codigo, count(*)::int AS total
+  const porClasse = await linhas(`SELECT classe_codigo, max(classe) AS classe, count(*)::int AS total
     FROM processos GROUP BY classe_codigo ORDER BY total DESC, classe_codigo NULLS LAST`);
 
   const porArea = await linhas(`SELECT coalesce(c.area, '(sem área)') AS area, count(*)::int AS total
@@ -138,7 +138,7 @@ export async function montarJurimetria(u, { agora = Date.now() } = {}) {
     volume: {
       total: resumo.total, ativos: resumo.ativos, arquivados: resumo.arquivados, sigilosos: resumo.sigilosos,
       por_tribunal: porTribunal,
-      por_classe: porClasse.map((c) => ({ classe_codigo: c.classe_codigo, total: c.total })),
+      por_classe: porClasse.map((c) => ({ classe_codigo: c.classe_codigo, classe: c.classe, total: c.total })),
       por_area: porArea,
     },
     valor_causa: valorCausa,

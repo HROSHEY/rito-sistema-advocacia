@@ -509,7 +509,7 @@ export async function rotasAtendimentoWhatsapp(req, caminho, corpo, u) {
 
   // ---------- simulador de teste de atendimento (desligado em produção) ----------
   if (caminho === '/api/whatsapp/inbox/simular' && m === 'POST') {
-    if ((await wa.provedorDaConta(u.conta_id)).modo !== 'simulador' || process.env.NODE_ENV === 'production') {
+    if ((await wa.provedorDaConta(u.conta_id)).modo !== 'simulador' || !wa.simuladorLiberado()) {
       falha(404, 'Simulador desligado neste ambiente.');
     }
     await garantirSetoresPadrao();

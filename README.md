@@ -100,7 +100,7 @@ Na primeira vez que abre, o painel mostra o passo a passo, e a criação da cont
 Para ver o sistema cheio de dados de exemplo no computador: `npm run seed`, na pasta `api`.
 
 Para uma demonstração completa (agenda, financeiro, WhatsApp de exemplo, documentos), rode em seguida, com a API
-no ar, um PostgreSQL de verdade (o `banco-local` aceita uma conexão só) e, no `.env`, `RITO_CHAVE_SEGREDOS`
+no ar, um PostgreSQL de verdade (o `banco-local` aceita uma conexão só) e, no `.env`, `RITO_SIMULADOR=1`, `RITO_CHAVE_SEGREDOS`
 preenchida e `RATE_LIMIT_ESCRITA=1000`: `npm run seed:demo`. Apague esse limite depois. Não use com dados reais.
 
 ## Comandos disponíveis

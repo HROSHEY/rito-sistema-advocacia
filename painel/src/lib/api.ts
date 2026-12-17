@@ -417,7 +417,7 @@ export interface Jurimetria {
     arquivados: number;
     sigilosos: number;
     por_tribunal: Array<{ tribunal: string; total: number; ativos: number }>;
-    por_classe: Array<{ classe_codigo: number | null; total: number }>;
+    por_classe: Array<{ classe_codigo: number | null; classe: string | null; total: number }>;
     por_area: Array<{ area: string; total: number }>;
   };
   valor_causa: {

@@ -223,10 +223,12 @@ async function conectarQr(contaId) {
 // ---------- operações (login por QR, sessão salva, envio) ----------
 const temSessaoSalva = (contaId) => fs.existsSync(path.join(pastaSessao(contaId), 'creds.json'));
 
+// "Testar atendimento" (celular simulado): fora de produção, ou numa demonstração com RITO_SIMULADOR=1
+export const simuladorLiberado = () => process.env.NODE_ENV !== 'production' || process.env.RITO_SIMULADOR === '1';
 function retrato(contaId, modo = provedor()) {
   const c = estado(contaId);
   return {
-    provedor: modo, situacao: c.situacao, conectado: c.situacao === 'conectado', numero: c.numero, nome: c.nome, erro: c.erro,
+    provedor: modo, teste: modo === 'simulador' && simuladorLiberado(), situacao: c.situacao, conectado: c.situacao === 'conectado', numero: c.numero, nome: c.nome, erro: c.erro,
     qr_png: c.situacao === 'aguardando_qr' ? c.qrPng : null,
     qr_texto: c.situacao === 'aguardando_qr' && !c.qrPng ? c.qrTexto || null : null,
     qr_expira_em: c.situacao === 'aguardando_qr' && c.qrExpira ? new Date(c.qrExpira).toISOString() : null,

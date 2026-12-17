@@ -175,7 +175,7 @@ export async function rotasWhatsapp(req, caminho, corpo, u, params) {
 
   // ---------- simulador (o painel de teste faz o papel do celular do cliente) ----------
   if (caminho === '/api/whatsapp/simulador/mensagem' && m === 'POST') {
-    if (wa.provedor() !== 'simulador' || process.env.NODE_ENV === 'production') falha(404, 'Simulador desligado.');
+    if (wa.provedor() !== 'simulador' || !wa.simuladorLiberado()) falha(404, 'Simulador desligado.');
     const jid = wa.jidDoTelefone(corpo.numero);
     if (!jid) falha(400, 'Número inválido: use DDD + número (ex.: 11987654321).');
     const t = texto(corpo.texto, { campo: 'a mensagem', max: 4000, obrigatorio: true });

@@ -11,6 +11,7 @@ export interface WaSetor {
 }
 
 export interface WaConexaoResumo {
+  teste?: boolean; // "Testar atendimento" disponível neste ambiente
   provedor: string;
   situacao: string;
   conectado: boolean;

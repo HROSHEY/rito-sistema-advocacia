@@ -201,11 +201,11 @@ export function PaginaJurimetria() {
           />
         </Secao>
 
-        <Secao titulo="Processos por classe (código CNJ)" icone={<BarChart3 className="w-4 h-4" />} vazio={!volume.por_classe.length}>
+        <Secao titulo="Processos por classe" icone={<BarChart3 className="w-4 h-4" />} vazio={!volume.por_classe.length}>
           <BarraLista
             itens={volume.por_classe.map((c) => ({
               chave: String(c.classe_codigo),
-              rotulo: nomeClasse(c.classe_codigo),
+              rotulo: c.classe || nomeClasse(c.classe_codigo),
               valor: c.total,
             }))}
           />

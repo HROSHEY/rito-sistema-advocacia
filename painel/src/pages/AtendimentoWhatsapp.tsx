@@ -607,7 +607,7 @@ export function PaginaAtendimentoWhatsapp({
             <Phone className="w-3.5 h-3.5" />
             Números{numeros.length ? ` (${numeros.length + 1})` : ''}
           </button>
-          {conexao?.provedor === 'simulador' && (
+          {conexao?.teste && (
             <button
               type="button"
               onClick={() => setSimuladorAberto(true)}
@@ -738,7 +738,7 @@ export function PaginaAtendimentoWhatsapp({
               <div className="p-8 text-center space-y-3">
                 <Inbox className="w-7 h-7 text-neutral-300 mx-auto" />
                 <div className="text-xs text-neutral-500">Nenhuma conversa nesta fila.</div>
-                {conexao?.provedor === 'simulador' && (
+                {conexao?.teste && (
                   <button
                     type="button"
                     onClick={() => setSimuladorAberto(true)}
