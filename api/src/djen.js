@@ -11,6 +11,9 @@ import { soDigitos, lerNumeroCnj } from './cnj.js';
 
 export class ErroDjen extends ErroFonte {}
 
+// Com DJEN_URL apontando para um relay (ex.: Cloudflare Worker no Brasil), DJEN_CHAVE_RELAY vai no cabeçalho x-relay-key.
+const cabecalhos = (extra) => ({ ...extra, ...(process.env.DJEN_CHAVE_RELAY ? { 'x-relay-key': process.env.DJEN_CHAVE_RELAY } : {}) });
+
 const cfg = () => ({
   base: process.env.DJEN_URL || 'https://comunicaapi.pje.jus.br',
   intervalo: Number(process.env.DJEN_INTERVALO_MS ?? 3500), // ~17 chamadas por minuto, abaixo do limite de 20
@@ -65,7 +68,7 @@ async function pagina(params, numero, fetchFn) {
   const q = new URLSearchParams({ ...params, pagina: String(numero), itensPorPagina: String(porPagina) });
   let resp;
   try {
-    resp = await fetchFn(`${base}/api/v1/comunicacao?${q}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(tempoLimite) });
+    resp = await fetchFn(`${base}/api/v1/comunicacao?${q}`, { headers: cabecalhos({ Accept: 'application/json' }), signal: AbortSignal.timeout(tempoLimite) });
   } catch (e) {
     throw new ErroDjen(`DJEN fora do ar ou lento (${e.name === 'TimeoutError' ? 'tempo esgotado' : e.message}).`);
   }
@@ -177,7 +180,7 @@ export async function baixarCertidao(hash, { fetchFn = fetch, esperaMaxMs = 1500
     let resp;
     try {
       resp = await fetchFn(`${base}/api/v1/comunicacao/${encodeURIComponent(h)}/certidao`,
-        { headers: { Accept: 'application/pdf' }, signal: AbortSignal.timeout(tempoLimite) });
+        { headers: cabecalhos({ Accept: 'application/pdf' }), signal: AbortSignal.timeout(tempoLimite) });
     } catch (e) {
       throw new ErroDjen(`DJEN fora do ar ou lento (${e.name === 'TimeoutError' ? 'tempo esgotado' : e.message}).`);
     }
