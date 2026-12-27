@@ -128,7 +128,11 @@ test('Fase 3: agenda unificada, iCal com sigilo, relatórios e exportação XLSX
     prazo_interno: amanha,
   }, c1);
   assert.equal(prazo.status, 201);
-  const patchEtapa = await req('PATCH', `/api/prazos/${prazo.dados.prazo.id}`, { etapa: 'aguardando_revisao' }, c1);
+  const patchEtapa = await req('PATCH', `/api/prazos/${prazo.dados.prazo.id}`, {
+    etapa: 'aguardando_revisao',
+    excecao: true,
+    justificativa: 'Avanço direto para fila de revisão no teste',
+  }, c1);
   assert.equal(patchEtapa.status, 200);
 
   const tarefa = await req('POST', '/api/tarefas', {

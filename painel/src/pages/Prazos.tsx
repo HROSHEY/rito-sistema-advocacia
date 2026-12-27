@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { ControladoriaEquipeModal } from '../components/ControladoriaEquipeModal';
+import { ajustesApi } from '../lib/api-config';
 import {
   cargoEspecial,
   clientesApi,
@@ -114,6 +115,7 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
   const [historico, setHistorico] = useState<HistoricoPrazo[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
+  const [modoOperacao, setModoOperacao] = useState<'escritorio' | 'individual'>('escritorio');
 
   // Modal de criação
   const [modalNovo, setModalNovo] = useState(false);
@@ -151,11 +153,13 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
     setCarregando(true);
     setErro(null);
     try {
-      const [pz, pr, cl] = await Promise.all([
+      const [pz, pr, cl, aj] = await Promise.all([
         prazosApi.listar('todos', undefined, { porEquipe: true }),
         processosApi.listar().catch(() => ({ processos: [] })),
         clientesApi.listar().catch(() => ({ clientes: [] })),
+        ajustesApi.obter().catch(() => null),
       ]);
+      if (aj?.modo_operacao) setModoOperacao(aj.modo_operacao);
       setPrazos(pz.prazos);
       setProcessos(pr.processos);
       setClientes(cl.clientes);
@@ -322,6 +326,19 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
       await prazosApi.mudarEtapa(id, etapa);
       await carregar();
     } catch (err) {
+      if (err instanceof ErroApi && err.status === 409 && (sessao.permissoes.advogado || cargoEspecial(sessao, 'alterar_data_fatal'))) {
+        const just = window.prompt(`${err.message}\n\nDeseja aplicar uma EXCEÇÃO AUTORIZADA? Informe a justificativa (mín. 5 caracteres) para registro em auditoria:`);
+        if (just && just.trim().length >= 5) {
+          try {
+            await prazosApi.mudarEtapa(id, etapa, { excecao: true, justificativa: just.trim() });
+            await carregar();
+            return;
+          } catch (errExc) {
+            setErro(errExc instanceof ErroApi ? errExc.message : 'Erro ao aplicar exceção de etapa.');
+            return;
+          }
+        }
+      }
       setErro(err instanceof ErroApi ? err.message : 'Erro ao atualizar etapa.');
     }
   }
@@ -595,14 +612,20 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
 
               {sessao.permissoes.advogado && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setModalEquipe(true)}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-black/15 bg-white hover:bg-neutral-50 text-[#1c2026] px-3.5 py-2 text-xs font-medium transition cursor-pointer"
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    Carga e ausências
-                  </button>
+                  {modoOperacao === 'escritorio' ? (
+                    <button
+                      type="button"
+                      onClick={() => setModalEquipe(true)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-black/15 bg-white hover:bg-neutral-50 text-[#1c2026] px-3.5 py-2 text-xs font-medium transition cursor-pointer"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      Carga e ausências
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-[11px] font-medium text-emerald-800">
+                      Modo Individual
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -821,20 +844,22 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                       className="rounded-lg border border-black/10 bg-[#faf9f7] px-2 py-0.5 text-[11px] font-medium text-[#1c2026]"
                     >
                       <option value="cadastrado">Cadastrado</option>
-                      <option value="distribuido">Distribuído</option>
+                      {modoOperacao === 'escritorio' && <option value="distribuido">Distribuído</option>}
                       <option value="em_elaboracao">Em elaboração</option>
-                      <option value="aguardando_revisao">Aguardando revisão</option>
-                      <option value="aprovado">Aprovado</option>
+                      {modoOperacao === 'escritorio' && <option value="aguardando_revisao">Aguardando revisão</option>}
+                      {modoOperacao === 'escritorio' && <option value="aprovado">Aprovado</option>}
                       <option value="protocolado">Protocolado</option>
                       <option value="cumprido">Cumprido</option>
                     </select>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-neutral-400">Conferência</span>
-                    <span className={`text-[11px] font-semibold ${selecionado.conferido_em ? 'text-emerald-700' : 'text-amber-700'}`}>
-                      {selecionado.conferido_em ? `Validado${selecionado.conferido_por_nome ? ` (${selecionado.conferido_por_nome})` : ''}` : 'Aguardando conferência'}
-                    </span>
-                  </div>
+                  {modoOperacao === 'escritorio' && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-neutral-400">Conferência</span>
+                      <span className={`text-[11px] font-semibold ${selecionado.conferido_em ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {selecionado.conferido_em ? `Validado${selecionado.conferido_por_nome ? ` (${selecionado.conferido_por_nome})` : ''}` : 'Aguardando conferência'}
+                      </span>
+                    </div>
+                  )}
                   {selecionado.cliente_nome && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-neutral-400">Cliente</span>
@@ -905,7 +930,7 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
               {/* Ações */}
               {sessao.permissoes.juridico && (
                 <div className="pt-2 border-t border-black/[0.06] space-y-2">
-                  {selecionado.situacao === 'aberto' && !selecionado.conferido_em && (
+                  {modoOperacao === 'escritorio' && selecionado.situacao === 'aberto' && !selecionado.conferido_em && (
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"

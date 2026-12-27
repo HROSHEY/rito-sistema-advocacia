@@ -192,8 +192,13 @@ test('Fase 2: carga, ausências, modelos com trava, ocorrências, processos para
     documento_base64: Buffer.from('%PDF-1.4\n%certidao\n').toString('base64'),
   }, c1);
   assert.equal(oc.status, 201);
-  assert.ok(oc.dados.prazo_atualizado);
-  assert.equal(String(oc.dados.prazo_atualizado.inicio).slice(0, 10), '2026-12-23');
+  assert.equal(oc.dados.aguardando_aprovacao, true);
+  assert.equal(oc.dados.prazo_atualizado, null);
+
+  const valOc = await req('POST', `/api/ocorrencias/${oc.dados.ocorrencia.id}/validar-recalculo`, { acao: 'aprovar' }, c1);
+  assert.equal(valOc.status, 200);
+  assert.ok(valOc.dados.prazo_atualizado);
+  assert.equal(String(valOc.dados.prazo_atualizado.inicio).slice(0, 10), '2026-12-23');
 
   const doc = await req('GET', `/api/ocorrencias/${oc.dados.ocorrencia.id}/documento`, null, c1);
   assert.equal(doc.status, 200);

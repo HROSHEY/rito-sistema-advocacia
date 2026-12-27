@@ -610,6 +610,11 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
   const [feriados, setFeriados] = useState<string[]>([]);
   const [modoOperacao, setModoOperacao] = useState<'escritorio' | 'individual'>('escritorio');
   const [diasParado, setDiasParado] = useState<number>(90);
+  const [regrasEtapas, setRegrasEtapas] = useState({
+    bloquear_saltos: true,
+    exigir_conferencia_para_aprovar: true,
+    permitir_excecao_autorizada: true,
+  });
   const [novoFeriado, setNovoFeriado] = useState('');
   const [carregando, setCarregando] = useState(true);
   const [salvando, setSalvando] = useState(false);
@@ -629,6 +634,7 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
         setPadrao(r.padrao.limites);
         if (r.modo_operacao) setModoOperacao(r.modo_operacao);
         if (r.dias_sem_movimentacao) setDiasParado(r.dias_sem_movimentacao);
+        if (r.regras_etapas) setRegrasEtapas(r.regras_etapas);
       })
       .catch((err) => setErro(mensagemDe(err, 'Erro ao carregar os ajustes.')))
       .finally(() => setCarregando(false));
@@ -639,10 +645,17 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
     setErro(null);
     setOk(null);
     try {
-      const r = await ajustesApi.salvar({ limites: limitesEnviar, feriados: lista, modo_operacao: modoOperacao, dias_sem_movimentacao: diasParado });
+      const r = await ajustesApi.salvar({
+        limites: limitesEnviar,
+        feriados: lista,
+        modo_operacao: modoOperacao,
+        dias_sem_movimentacao: diasParado,
+        regras_etapas: regrasEtapas,
+      });
       aplicar(r.limites, r.feriados);
       if (r.modo_operacao) setModoOperacao(r.modo_operacao);
       if (r.dias_sem_movimentacao) setDiasParado(r.dias_sem_movimentacao);
+      if (r.regras_etapas) setRegrasEtapas(r.regras_etapas);
       setOk(mensagem);
     } catch (err) {
       setErro(mensagemDe(err, 'Erro ao salvar os ajustes.'));
@@ -788,6 +801,40 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
             </select>
           </div>
         </div>
+        {modoOperacao === 'escritorio' && (
+          <div className="mt-3 pt-3 border-t border-black/[0.06] space-y-2">
+            <div className="text-xs font-medium text-neutral-700">Regras configuráveis de transição entre etapas (7 etapas)</div>
+            <div className="flex flex-wrap gap-4 text-xs text-neutral-700">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!podeEditar}
+                  checked={regrasEtapas.bloquear_saltos}
+                  onChange={(e) => setRegrasEtapas((p) => ({ ...p, bloquear_saltos: e.target.checked }))}
+                />
+                Impedir saltos entre etapas
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!podeEditar}
+                  checked={regrasEtapas.exigir_conferencia_para_aprovar}
+                  onChange={(e) => setRegrasEtapas((p) => ({ ...p, exigir_conferencia_para_aprovar: e.target.checked }))}
+                />
+                Exigir dupla conferência para aprovar/protocolar
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!podeEditar}
+                  checked={regrasEtapas.permitir_excecao_autorizada}
+                  onChange={(e) => setRegrasEtapas((p) => ({ ...p, permitir_excecao_autorizada: e.target.checked }))}
+                />
+                Permitir exceção autorizada (com justificativa e auditoria)
+              </label>
+            </div>
+          </div>
+        )}
       </Cartao>
 
       {podeEditar && (

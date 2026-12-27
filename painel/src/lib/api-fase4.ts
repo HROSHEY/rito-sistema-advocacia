@@ -213,7 +213,7 @@ export const acordosApi = {
 
 export const relatoriosExternosApi = {
   config: () =>
-    api<{ pode_ver_valores: boolean; colunas_disponiveis: ColunaRelatorioExterno[]; colunas_padrao: string[]; emissoes: EmissaoRelatorioExterno[] }>(
+    api<{ pode_ver_valores: boolean; colunas_disponiveis: ColunaRelatorioExterno[]; colunas_padrao: string[]; clientes?: Array<{ id: number; nome: string }>; emissoes: EmissaoRelatorioExterno[] }>(
       '/api/relatorios/externos',
     ),
   exportarUrl: (filtros: {

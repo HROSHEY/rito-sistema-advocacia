@@ -52,6 +52,13 @@ export interface OcorrenciaProcesso {
   motivo: string;
   documento_nome: string | null;
   tem_documento: boolean;
+  recalculo_status?: 'nao_aplicavel' | 'pendente_aprovacao' | 'aprovado' | 'rejeitado';
+  vencimento_anterior?: string | null;
+  vencimento_sugerido?: string | null;
+  data_mais_proxima?: string | null;
+  validado_por_nome?: string | null;
+  validado_em?: string | null;
+  validacao_motivo?: string | null;
   criado_em: string;
   criado_por_nome: string | null;
 }
@@ -125,10 +132,16 @@ export const criarOcorrenciaProcesso = (procId: number, body: {
   documento_nome?: string;
   documento_mime?: string;
   documento_base64?: string;
-}) => api<{ ocorrencia: OcorrenciaProcesso; prazo_atualizado: unknown }>(`/api/processos/${procId}/ocorrencias`, {
+}) => api<{ ocorrencia: OcorrenciaProcesso; prazo_atualizado: unknown; aguardando_aprovacao?: boolean; alerta_preventivo?: string | null }>(`/api/processos/${procId}/ocorrencias`, {
   method: 'POST',
   body,
 });
+
+export const validarRecalculoOcorrencia = (ocorrenciaId: number, body: { acao: 'aprovar' | 'rejeitar'; motivo?: string }) =>
+  api<{ ocorrencia: OcorrenciaProcesso; prazo_atualizado: unknown }>(`/api/ocorrencias/${ocorrenciaId}/validar-recalculo`, {
+    method: 'POST',
+    body,
+  });
 
 export const listarProcessosParados = (dias?: number) =>
   api<{ dias: number; processos: ProcessoParado[] }>(`/api/controladoria/processos-parados${dias ? `?dias=${dias}` : ''}`);

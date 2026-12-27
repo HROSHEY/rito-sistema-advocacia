@@ -737,8 +737,8 @@ export const prazosApi = {
       body: { acao, ...(motivo ? { motivo } : {}) },
     }),
   conferencias: (id: number) => api<{ conferencias: ConferenciaPrazo[] }>(`/api/prazos/${id}/conferencias`),
-  mudarEtapa: (id: number, etapa: NonNullable<Prazo['etapa']>) =>
-    api<{ prazo: Prazo }>(`/api/prazos/${id}/etapa`, { method: 'POST', body: { etapa } }),
+  mudarEtapa: (id: number, etapa: NonNullable<Prazo['etapa']>, opcoes?: { excecao?: boolean; justificativa?: string }) =>
+    api<{ prazo: Prazo; excecao_aplicada?: boolean }>(`/api/prazos/${id}/etapa`, { method: 'POST', body: { etapa, ...(opcoes || {}) } }),
   protocolar: (id: number, dados: {
     protocolo_numero?: string;
     comprovante_base64?: string;

@@ -226,6 +226,8 @@ export function PainelAcordosView() {
 export function RelatoriosExternosView() {
   const [colunasDisp, setColunasDisp] = useState<ColunaRelatorioExterno[]>([]);
   const [selecionadas, setSelecionadas] = useState<string[]>([]);
+  const [clientes, setClientes] = useState<Array<{ id: number; nome: string }>>([]);
+  const [clienteId, setClienteId] = useState('');
   const [emissoes, setEmissoes] = useState<EmissaoRelatorioExterno[]>([]);
   const [podeValores, setPodeValores] = useState(true);
   const [titulo, setTitulo] = useState('Relatório de Carteira para Cliente / Auditoria');
@@ -241,6 +243,7 @@ export function RelatoriosExternosView() {
       const r = await relatoriosExternosApi.config();
       setColunasDisp(r.colunas_disponiveis);
       setSelecionadas((cur) => (cur.length ? cur : r.colunas_padrao));
+      setClientes(r.clientes || []);
       setEmissoes(r.emissoes);
       setPodeValores(r.pode_ver_valores);
       setErro(null);
@@ -257,6 +260,7 @@ export function RelatoriosExternosView() {
 
   const filtros = {
     titulo,
+    cliente_id: clienteId || undefined,
     data_base: dataBase,
     carteira: carteira || undefined,
     area: area || undefined,
@@ -294,6 +298,13 @@ export function RelatoriosExternosView() {
               <option value="provavel">Provável</option>
               <option value="possivel">Possível</option>
               <option value="remota">Remota</option>
+            </select>
+          </label>
+          <label className="text-xs space-y-1">
+            <span className="font-medium text-neutral-700">Cliente específico</span>
+            <select value={clienteId} onChange={(e) => setClienteId(e.target.value)} className="w-full rounded-xl border border-black/10 bg-[#faf9f7] px-3 py-1.5 text-xs">
+              <option value="">Todos os clientes</option>
+              {clientes.map((c) => <option key={c.id} value={String(c.id)}>{c.nome}</option>)}
             </select>
           </label>
           <label className="text-xs space-y-1">

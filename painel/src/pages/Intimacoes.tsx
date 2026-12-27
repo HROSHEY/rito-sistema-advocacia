@@ -682,7 +682,10 @@ function ModalNovaAtividade({
   const [dias, setDias] = useState(String(sug?.dias ?? 15));
   const [uteis, setUteis] = useState(sug?.dias_uteis ?? true);
   const [inicio, setInicio] = useState(sug?.inicio?.slice(0, 10) ?? detalhe.intimacao.data_publicacao?.slice(0, 10) ?? '');
+  const [justificativaTermo, setJustificativaTermo] = useState('');
   const [vencimentoManual, setVencimentoManual] = useState(sug?.vencimento_previa?.slice(0, 10) ?? '');
+  const inicioSugeridoBase = sug?.inicio?.slice(0, 10) ?? detalhe.intimacao.data_publicacao?.slice(0, 10) ?? '';
+  const alterouTermoRepublicacao = Boolean((detalhe.intimacao.republicada || detalhe.prazo_sugerido?.republicada) && inicio && inicio !== inicioSugeridoBase);
   const [prazoInterno, setPrazoInterno] = useState('');
   const [avisoPrevia, setAvisoPrevia] = useState<string | null>(null);
 
@@ -741,6 +744,11 @@ function ModalNovaAtividade({
           setSalvando(false);
           return;
         }
+        if (alterouTermoRepublicacao && justificativaTermo.trim().length < 5) {
+          setErroLocal('Em republicações, informe a justificativa (mínimo 5 caracteres) ao alterar manualmente o termo inicial.');
+          setSalvando(false);
+          return;
+        }
         const r = await intimacoesApi.criarPrazo(detalhe.intimacao.id, {
           descricao: descricao.trim() || undefined,
           dias: n,
@@ -753,6 +761,7 @@ function ModalNovaAtividade({
           alertas_dias,
           cliente_id: clienteId ? Number(clienteId) : undefined,
           responsavel_id: responsavel ? Number(responsavel) : undefined,
+          ...(alterouTermoRepublicacao ? { justificativa_termo_inicial: justificativaTermo.trim() } : {}),
         });
         await aoCriar(`Prazo criado: data fatal ${formatarDataCurta(r.prazo.vencimento)}.`);
       } else if (tipoAtividade === 'tarefa') {
@@ -883,6 +892,18 @@ function ModalNovaAtividade({
                 <input type="date" value={inicio} onChange={(e) => setInicio(e.target.value)} className={campoCls} />
               </div>
             </div>
+            {alterouTermoRepublicacao && (
+              <div>
+                <label className={rotuloCls}>Justificativa da alteração do termo inicial (republicação) *</label>
+                <input
+                  required
+                  value={justificativaTermo}
+                  onChange={(e) => setJustificativaTermo(e.target.value)}
+                  placeholder="Ex.: Republicação com correção de parte/procurador nos autos"
+                  className={campoCls}
+                />
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <div className="flex items-center justify-between mb-1">

@@ -6,8 +6,42 @@ import { ehJuridico, ehAdvogado, exigirJuridico, exigirAdvogado, exigirMembro, e
 import { calcularVencimento, motivoNaoUtil, somarDias, hoje } from './datas.js';
 import { calendarioDoTribunal, anosDoPrazo, avisosDoCalendario } from './calendarios.js';
 import { lerAjustes } from './ajustes.js';
+import { registrarAuditoria } from './auditoria.js';
 import { equipeDoPedido } from './rotas-equipes.js';
 import { exigirFaturar } from './rotas-cobranca.js';
+
+const ETAPAS_PRAZO = ['cadastrado', 'distribuido', 'em_elaboracao', 'aguardando_revisao', 'aprovado', 'protocolado', 'cumprido'];
+
+async function validarTransicaoEtapa(z, novaEtapa, u, { excecao = false, justificativa = null } = {}) {
+  if (novaEtapa === z.etapa) return { excecaoUsada: false };
+  const aj = await lerAjustes();
+  if (aj.modo_operacao === 'individual') return { excecaoUsada: false, modo: 'individual' };
+
+  const regras = aj.regras_etapas || {};
+  const idxAtual = ETAPAS_PRAZO.indexOf(z.etapa || 'cadastrado');
+  const idxNova = ETAPAS_PRAZO.indexOf(novaEtapa);
+  const violaSalto = regras.bloquear_saltos !== false && idxAtual >= 0 && idxNova >= 0 && Math.abs(idxNova - idxAtual) > 1;
+  const violaConf = regras.exigir_conferencia_para_aprovar !== false && ['aprovado', 'protocolado', 'cumprido'].includes(novaEtapa) && !z.conferido_em;
+
+  if (!violaSalto && !violaConf) return { excecaoUsada: false, modo: 'escritorio' };
+
+  const motivos = [];
+  if (violaSalto) motivos.push(`salto de etapa (${z.etapa || 'cadastrado'} -> ${novaEtapa})`);
+  if (violaConf) motivos.push('prazo ainda sem dupla conferência validada');
+
+  if (!excecao) {
+    falha(409, `Transição bloqueada pelas regras do escritório (${motivos.join('; ')}). Avance etapa por etapa ou use uma exceção autorizada com justificativa.`);
+  }
+  if (regras.permitir_excecao_autorizada === false) {
+    falha(403, 'Exceções às regras de transição estão desativadas nas configurações do escritório.');
+  }
+  if (!ehAdvogado(u) && !(u.cargo?.permissoes?.especiais || []).includes('alterar_data_fatal')) {
+    falha(403, 'Apenas advogados ou usuários autorizados podem aplicar exceção de etapa.');
+  }
+  const just = texto(justificativa, { campo: 'justificativa da exceção', max: 500, obrigatorio: true });
+  if (just.length < 5) falha(400, 'Informe uma justificativa clara (mínimo 5 caracteres) para a exceção.');
+  return { excecaoUsada: true, justificativa: just, motivos, modo: 'escritorio' };
+}
 
 // ---------- CPF / CNPJ ----------
 function cpfValido(c) {
@@ -245,8 +279,12 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     const alertas = Array.isArray(corpo.alertas_dias)
       ? [...new Set(corpo.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))]
       : [3, 1, 0];
-    const responsavel = await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }) ?? u.id, u.conta_id);
-    const etapa = opcao(corpo.etapa, ['cadastrado', 'distribuido', 'em_elaboracao', 'aguardando_revisao', 'aprovado', 'protocolado', 'cumprido'], { campo: 'etapa', padrao: responsavel ? 'distribuido' : 'cadastrado' });
+    const ajModo = await lerAjustes();
+    const responsavel = ajModo.modo_operacao === 'individual'
+      ? u.id
+      : await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }) ?? u.id, u.conta_id);
+    const etapaPadrao = ajModo.modo_operacao === 'individual' ? 'em_elaboracao' : (responsavel ? 'distribuido' : 'cadastrado');
+    const etapa = opcao(corpo.etapa, ETAPAS_PRAZO, { campo: 'etapa', padrao: etapaPadrao });
     const prazo = await linha(
       `INSERT INTO prazos (processo_id, cliente_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
@@ -269,7 +307,12 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
       up.alertas_dias = [...new Set(corpo.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))];
     }
     if (corpo.responsavel_id !== undefined) up.responsavel_id = await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }), u.conta_id);
-    if (corpo.etapa !== undefined) up.etapa = opcao(corpo.etapa, ['cadastrado', 'distribuido', 'em_elaboracao', 'aguardando_revisao', 'aprovado', 'protocolado', 'cumprido'], { campo: 'etapa' });
+    let excecaoEtapa = null;
+    if (corpo.etapa !== undefined) {
+      up.etapa = opcao(corpo.etapa, ETAPAS_PRAZO, { campo: 'etapa' });
+      const resVal = await validarTransicaoEtapa(z, up.etapa, u, { excecao: booleano(corpo.excecao, false), justificativa: corpo.justificativa });
+      if (resVal.excecaoUsada) excecaoEtapa = resVal;
+    }
     let mudouFatal = false;
     if (corpo.vencimento !== undefined) {
       exigirAdvogado(u);
@@ -296,8 +339,15 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
             [id, u.id, JSON.stringify({ vencimento: z.vencimento }), JSON.stringify({ vencimento: up.vencimento }), motivo]);
         }
       }
+      if (excecaoEtapa) {
+        await query(`INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo) VALUES ($1, $2, 'alterado', $3, $4, $5)`,
+          [id, u.id, JSON.stringify({ etapa: z.etapa }), JSON.stringify({ etapa: up.etapa }), `Exceção autorizada: ${excecaoEtapa.justificativa}`]);
+      }
       return linha(`UPDATE prazos SET ${k.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING *`, [id, ...k.map((c) => up[c])]);
     });
+    if (excecaoEtapa) {
+      await registrarAuditoria({ contaId: u.conta_id, usuarioId: u.id, acao: 'prazo.etapa.excecao', entidade: 'prazo', entidadeId: id, detalhes: { de: z.etapa, para: up.etapa, justificativa: excecaoEtapa.justificativa, motivos: excecaoEtapa.motivos } });
+    }
     return [200, { prazo }];
   }
 
@@ -334,17 +384,27 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
       return [200, { prazo: await linha(`UPDATE prazos SET situacao = 'aberto', etapa = CASE WHEN etapa = 'cumprido' THEN 'aprovado' ELSE etapa END, cumprido_em = NULL, cumprido_por = NULL, tipo_baixa = NULL, motivo_baixa = NULL WHERE id = $1 RETURNING *`, [id]) }];
     }
     if (acao === 'etapa') {
-      const etapa = opcao(corpo.etapa, ['cadastrado', 'distribuido', 'em_elaboracao', 'aguardando_revisao', 'aprovado', 'protocolado', 'cumprido'], { campo: 'etapa', obrigatorio: true });
+      const etapa = opcao(corpo.etapa, ETAPAS_PRAZO, { campo: 'etapa', obrigatorio: true });
       if (etapa === 'cumprido') exigirAdvogado(u);
-      const prazo = await linha(
-        `UPDATE prazos SET etapa = $2,
-          situacao = CASE WHEN $2 = 'cumprido' THEN 'cumprido' ELSE situacao END,
-          cumprido_em = CASE WHEN $2 = 'cumprido' THEN COALESCE(cumprido_em, now()) ELSE cumprido_em END,
-          cumprido_por = CASE WHEN $2 = 'cumprido' THEN COALESCE(cumprido_por, $3) ELSE cumprido_por END
-         WHERE id = $1 RETURNING *`,
-        [id, etapa, u.id],
-      );
-      return [200, { prazo }];
+      const resVal = await validarTransicaoEtapa(z, etapa, u, { excecao: booleano(corpo.excecao, false), justificativa: corpo.justificativa });
+      const prazo = await transacao(async () => {
+        if (resVal.excecaoUsada) {
+          await query(`INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo) VALUES ($1, $2, 'alterado', $3, $4, $5)`,
+            [id, u.id, JSON.stringify({ etapa: z.etapa }), JSON.stringify({ etapa }), `Exceção autorizada: ${resVal.justificativa}`]);
+        }
+        return linha(
+          `UPDATE prazos SET etapa = $2,
+            situacao = CASE WHEN $2 = 'cumprido' THEN 'cumprido' ELSE situacao END,
+            cumprido_em = CASE WHEN $2 = 'cumprido' THEN COALESCE(cumprido_em, now()) ELSE cumprido_em END,
+            cumprido_por = CASE WHEN $2 = 'cumprido' THEN COALESCE(cumprido_por, $3) ELSE cumprido_por END
+           WHERE id = $1 RETURNING *`,
+          [id, etapa, u.id],
+        );
+      });
+      if (resVal.excecaoUsada) {
+        await registrarAuditoria({ contaId: u.conta_id, usuarioId: u.id, acao: 'prazo.etapa.excecao', entidade: 'prazo', entidadeId: id, detalhes: { de: z.etapa, para: etapa, justificativa: resVal.justificativa, motivos: resVal.motivos } });
+      }
+      return [200, { prazo, excecao_aplicada: resVal.excecaoUsada }];
     }
     if (acao === 'conferir') {
       const acaoConf = opcao(corpo.acao, ['conferido', 'rejeitado'], { campo: 'ação', padrao: 'conferido' });

@@ -24,18 +24,25 @@ export interface LimitesRadar {
   doc_prazo_dias_critica: number;
 }
 
+export interface RegrasEtapas {
+  bloquear_saltos: boolean;
+  exigir_conferencia_para_aprovar: boolean;
+  permitir_excecao_autorizada: boolean;
+}
+
 export interface Ajustes {
   limites: LimitesRadar;
   /** feriados locais, AAAA-MM-DD (usados na contagem de prazos) */
   feriados: string[];
   modo_operacao?: 'escritorio' | 'individual';
   dias_sem_movimentacao?: number;
+  regras_etapas?: RegrasEtapas;
 }
 
 export const ajustesApi = {
-  obter: () => api<Ajustes & { padrao: { limites: LimitesRadar } }>('/api/ajustes'),
+  obter: () => api<Ajustes & { padrao: { limites: LimitesRadar; regras_etapas?: RegrasEtapas } }>('/api/ajustes'),
   /** PUT /api/ajustes — os limites enviados são mesclados aos atuais; feriados (se enviados) substituem a lista */
-  salvar: (dados: { limites?: Partial<LimitesRadar>; feriados?: string[]; modo_operacao?: 'escritorio' | 'individual'; dias_sem_movimentacao?: number }) =>
+  salvar: (dados: { limites?: Partial<LimitesRadar>; feriados?: string[]; modo_operacao?: 'escritorio' | 'individual'; dias_sem_movimentacao?: number; regras_etapas?: Partial<RegrasEtapas> }) =>
     api<Ajustes>('/api/ajustes', { method: 'PUT', body: dados }),
 };
 

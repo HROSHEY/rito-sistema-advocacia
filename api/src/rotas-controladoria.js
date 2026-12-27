@@ -266,7 +266,7 @@ export async function rotasControladoria(req, caminho, corpo, u, params) {
     return [201, { aplicacao, tarefas }];
   }
 
-  // ---------- 5. Ocorrências processuais ----------
+  // ---------- 5. Ocorrências processuais (com aprovação prévia de recálculo) ----------
   if ((r = caminho.match(/^\/api\/processos\/(\d+)\/ocorrencias$/)) && m === 'GET') {
     const procId = Number(r[1]);
     const proc = await linha('SELECT id FROM processos WHERE id = $1', [procId]);
@@ -274,9 +274,13 @@ export async function rotasControladoria(req, caminho, corpo, u, params) {
     const ocorrencias = await linhas(
       `SELECT o.id, o.processo_id, o.prazo_id, o.tipo, o.data_ocorrencia, o.novo_termo_inicial, o.motivo,
         o.documento_nome, o.documento_mime, o.documento_bytes IS NOT NULL AS tem_documento,
-        o.criado_em, us.nome AS criado_por_nome
+        o.recalculo_status, o.vencimento_anterior, o.vencimento_sugerido, o.validado_por, o.validado_em, o.validacao_motivo,
+        CASE WHEN o.recalculo_status = 'pendente_aprovacao' AND o.vencimento_anterior IS NOT NULL AND o.vencimento_sugerido IS NOT NULL
+          THEN LEAST(o.vencimento_anterior, o.vencimento_sugerido) ELSE NULL END AS data_mais_proxima,
+        o.criado_em, us.nome AS criado_por_nome, uv.nome AS validado_por_nome
       FROM processo_ocorrencias o
       LEFT JOIN usuarios us ON us.id = o.criado_por
+      LEFT JOIN usuarios uv ON uv.id = o.validado_por
       WHERE o.processo_id = $1 ORDER BY o.data_ocorrencia DESC, o.id DESC`,
       [procId],
     );
@@ -303,30 +307,81 @@ export async function rotasControladoria(req, caminho, corpo, u, params) {
       docNome = texto(corpo.documento_nome, { campo: 'nome do documento', max: 180 }) || `ocorrencia-${procId}.pdf`;
       docMime = texto(corpo.documento_mime, { campo: 'tipo do documento', max: 80 }) || 'application/pdf';
     }
+
+    let recalculoStatus = 'nao_aplicavel';
+    let vencAnterior = null;
+    let vencSugerido = null;
+    let alertaPreventivo = null;
+    if (prazoId && novoTermo) {
+      const z = await linha('SELECT * FROM prazos WHERE id = $1 AND processo_id = $2', [prazoId, procId]);
+      if (!z) falha(404, 'Prazo informado não pertence a este processo.');
+      const { feriados } = await lerAjustes();
+      vencSugerido = data(corpo.novo_vencimento, { campo: 'novo vencimento' })
+        || calcularVencimento(novoTermo, z.dias, { diasUteis: z.dias_uteis, feriados });
+      vencAnterior = String(z.vencimento).slice(0, 10);
+      recalculoStatus = 'pendente_aprovacao';
+      const maisProxima = vencAnterior <= vencSugerido ? vencAnterior : vencSugerido;
+      const br = (iso) => iso.split('-').reverse().join('/');
+      alertaPreventivo = `Recálculo aguardando aprovação: a data fatal vigente (${br(vencAnterior)}) foi preservada. Mantenha controle preventivo pela data mais próxima (${br(maisProxima)}) até a validação.`;
+    }
+
+    const ocorrencia = await linha(
+      `INSERT INTO processo_ocorrencias (processo_id, prazo_id, tipo, data_ocorrencia, novo_termo_inicial, motivo, documento_nome, documento_mime, documento_bytes, criado_por, recalculo_status, vencimento_anterior, vencimento_sugerido)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       RETURNING id, processo_id, prazo_id, tipo, data_ocorrencia, novo_termo_inicial, motivo, documento_nome, documento_mime, recalculo_status, vencimento_anterior, vencimento_sugerido, criado_em`,
+      [procId, prazoId, tipo, dataOcorrencia, novoTermo, motivo, docNome, docMime, docBytes, u.id, recalculoStatus, vencAnterior, vencSugerido],
+    );
+    return [201, {
+      ocorrencia: {
+        ...ocorrencia,
+        data_mais_proxima: recalculoStatus === 'pendente_aprovacao' ? (vencAnterior <= vencSugerido ? vencAnterior : vencSugerido) : null,
+      },
+      prazo_atualizado: null,
+      aguardando_aprovacao: recalculoStatus === 'pendente_aprovacao',
+      alerta_preventivo: alertaPreventivo,
+    }];
+  }
+
+  if ((r = caminho.match(/^\/api\/ocorrencias\/(\d+)\/validar-recalculo$/)) && m === 'POST') {
+    exigirAdvogado(u);
+    const ocId = Number(r[1]);
+    const acao = opcao(corpo.acao, ['aprovar', 'rejeitar'], { campo: 'ação', obrigatorio: true });
+    const motivo = texto(corpo.motivo, { campo: 'motivo', max: 500 });
+    if (acao === 'rejeitar' && (!motivo || motivo.length < 3)) falha(400, 'Informe o motivo ao rejeitar o recálculo.');
+
+    const oc = await linha('SELECT * FROM processo_ocorrencias WHERE id = $1', [ocId]);
+    if (!oc) falha(404, 'Ocorrência não encontrada.');
+    if (oc.recalculo_status !== 'pendente_aprovacao') falha(409, 'Este recálculo já foi validado ou não está pendente de aprovação.');
+
     let prazoAtualizado = null;
-    const ocorrencia = await transacao(async () => {
-      const oc = await linha(
-        `INSERT INTO processo_ocorrencias (processo_id, prazo_id, tipo, data_ocorrencia, novo_termo_inicial, motivo, documento_nome, documento_mime, documento_bytes, criado_por)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING id, processo_id, prazo_id, tipo, data_ocorrencia, novo_termo_inicial, motivo, documento_nome, documento_mime, criado_em`,
-        [procId, prazoId, tipo, dataOcorrencia, novoTermo, motivo, docNome, docMime, docBytes, u.id],
-      );
-      if (prazoId && novoTermo) {
-        const z = await linha('SELECT * FROM prazos WHERE id = $1 AND processo_id = $2', [prazoId, procId]);
-        if (!z) falha(404, 'Prazo informado não pertence a este processo.');
-        const { feriados } = await lerAjustes();
-        const novoVenc = data(corpo.novo_vencimento, { campo: 'novo vencimento' })
-          || calcularVencimento(novoTermo, z.dias, { diasUteis: z.dias_uteis, feriados });
+    const ocorrenciaAtualizada = await transacao(async () => {
+      if (acao === 'aprovar') {
+        const z = await linha('SELECT * FROM prazos WHERE id = $1 AND processo_id = $2', [oc.prazo_id, oc.processo_id]);
+        if (!z) falha(404, 'Prazo vinculado não encontrado.');
         await query(`INSERT INTO prazos_historico (prazo_id, vencimento_antes, vencimento_depois, motivo, usuario_id) VALUES ($1, $2, $3, $4, $5)`,
-          [prazoId, z.vencimento, novoVenc, `Ocorrência (${tipo}): ${motivo}`, u.id]);
+          [z.id, z.vencimento, oc.vencimento_sugerido, `Ocorrência aprovada (${oc.tipo}): ${oc.motivo}${motivo ? ` | Validação: ${motivo}` : ''}`, u.id]);
         prazoAtualizado = await linha(
-          `UPDATE prazos SET inicio = $2, vencimento = $3, conferido_por = NULL, conferido_em = NULL WHERE id = $1 RETURNING *`,
-          [prazoId, novoTermo, novoVenc],
+          `UPDATE prazos SET inicio = $2, vencimento = $3, conferido_por = $4, conferido_em = now() WHERE id = $1 RETURNING *`,
+          [z.id, oc.novo_termo_inicial, oc.vencimento_sugerido, u.id],
         );
       }
-      return oc;
+      return linha(
+        `UPDATE processo_ocorrencias
+         SET recalculo_status = $2, validado_por = $3, validado_em = now(), validacao_motivo = $4
+         WHERE id = $1
+         RETURNING id, processo_id, prazo_id, tipo, data_ocorrencia, novo_termo_inicial, motivo, recalculo_status, vencimento_anterior, vencimento_sugerido, validado_por, validado_em, validacao_motivo`,
+        [ocId, acao === 'aprovar' ? 'aprovado' : 'rejeitado', u.id, motivo || null],
+      );
     });
-    return [201, { ocorrencia, prazo_atualizado: prazoAtualizado }];
+    await registrarAuditoria({
+      contaId: u.conta_id,
+      usuarioId: u.id,
+      acao: acao === 'aprovar' ? 'ocorrencia.recalculo.aprovado' : 'ocorrencia.recalculo.rejeitado',
+      entidade: 'ocorrencia',
+      entidadeId: ocId,
+      detalhes: { prazo_id: oc.prazo_id, vencimento_anterior: oc.vencimento_anterior, vencimento_sugerido: oc.vencimento_sugerido, motivo },
+    });
+    return [200, { ocorrencia: ocorrenciaAtualizada, prazo_atualizado: prazoAtualizado }];
   }
 
   if ((r = caminho.match(/^\/api\/ocorrencias\/(\d+)\/documento$/)) && m === 'GET') {

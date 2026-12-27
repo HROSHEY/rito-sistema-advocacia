@@ -57,6 +57,7 @@ export interface IntimacaoCompleta {
   tratada_em?: string | null;
   tratamento_tipo?: 'ciencia_simples' | 'atividades' | null;
   principal_id?: number | null;
+  republicada?: boolean;
   criado_em: string;
 }
 
@@ -163,6 +164,7 @@ export const intimacoesApi = {
       cliente_id?: number;
       descricao?: string;
       responsavel_id?: number;
+      justificativa_termo_inicial?: string;
     } = {},
   ) =>
     api<{ prazo: Prazo; base_sugerida?: string; observacao: string }>(`/api/intimacoes/${id}/prazo`, {

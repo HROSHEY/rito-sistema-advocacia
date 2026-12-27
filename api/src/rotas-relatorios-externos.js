@@ -47,10 +47,12 @@ export async function rotasRelatoriosExternos(req, caminho, _corpo, u, params) {
        ORDER BY e.criado_em DESC, e.id DESC
        LIMIT 30`,
     );
+    const clientes = await linhas('SELECT id, nome FROM clientes ORDER BY nome');
     return [200, {
       pode_ver_valores: podeValores,
       colunas_disponiveis: COLUNAS_RELATORIO_EXTERNO.filter((c) => podeValores || !c.valor),
       colunas_padrao: COLUNAS_PADRAO.filter((id) => podeValores || !COLUNAS_RELATORIO_EXTERNO.find((c) => c.id === id)?.valor),
+      clientes,
       emissoes,
     }];
   }
@@ -157,6 +159,7 @@ export async function rotasRelatoriosExternos(req, caminho, _corpo, u, params) {
       depois: { titulo, formato, total_processos: rows.length, ocultar_sigilo: ocultarSigilo },
     });
 
+    const clienteFiltro = clienteId ? await linha('SELECT nome FROM clientes WHERE id = $1', [clienteId]) : null;
     if (formato === 'xlsx') {
       const abas = [
         {
@@ -165,6 +168,7 @@ export async function rotasRelatoriosExternos(req, caminho, _corpo, u, params) {
           linhas: [
             ['Título', titulo],
             ['Data-base', dataBr(dataBase)],
+            ...(clienteFiltro ? [['Cliente filtrado', clienteFiltro.nome]] : []),
             ['Total de processos', rows.length],
             ['Sigilosos ocultados', ocultarSigilo ? 'Sim' : 'Não'],
             ...(podeValores ? [
@@ -214,7 +218,7 @@ export async function rotasRelatoriosExternos(req, caminho, _corpo, u, params) {
     return [200, {
       __binario: gerarPdfRelatorio({
         titulo,
-        subtitulo: `Data-base: ${dataBr(dataBase)} · Emitido por ${u.nome}`,
+        subtitulo: `Data-base: ${dataBr(dataBase)}${clienteFiltro ? ` · Cliente: ${clienteFiltro.nome}` : ''} · Emitido por ${u.nome}`,
         secoes,
       }),
       contentType: 'application/pdf',

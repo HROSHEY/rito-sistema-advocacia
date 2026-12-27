@@ -215,7 +215,14 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
       const dias = inteiro(corpo.dias, { campo: 'dias', max: 3650 }) ?? sug.dias;
       const uteis = booleano(corpo.dias_uteis, sug.dias_uteis);
       const rep = await republicacaoDa(i);
-      const inicio = data(corpo.inicio, { campo: 'início' }) ?? rep.primeira_publicacao;
+      const inicioInformado = data(corpo.inicio, { campo: 'início' });
+      const inicio = inicioInformado ?? rep.primeira_publicacao;
+      let justificativaTermo = texto(corpo.justificativa_termo_inicial, { campo: 'justificativa do termo inicial', max: 1000 });
+      if (rep.republicada && inicioInformado && String(inicioInformado) !== String(rep.primeira_publicacao)) {
+        if (!justificativaTermo || justificativaTermo.trim().length < 5) {
+          falha(400, 'Em republicações, informe uma justificativa (mínimo 5 caracteres) ao alterar manualmente o termo inicial.');
+        }
+      }
       const tribunal = (i.processo_id ? (await linha('SELECT tribunal FROM processos WHERE id = $1', [i.processo_id]))?.tribunal : null)
         || String(i.sigla_tribunal || '').toLowerCase() || null;
       const calendario = tribunal ? await calendarioDoTribunal(tribunal, anosDoPrazo(inicio, dias)) : null;
@@ -232,14 +239,17 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
         : null;
       const clienteId = inteiro(corpo.cliente_id, { campo: 'cliente' }) ?? clienteAuto;
       const descricao = texto(corpo.descricao, { campo: 'descrição', max: 300 }) || sug.descricao;
+      const ajInt = await lerAjustes();
       const resp = i.processo_id ? (await linha('SELECT responsavel_id FROM processos WHERE id = $1', [i.processo_id]))?.responsavel_id : null;
-      const responsavel = await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }) ?? resp ?? u.id, u.conta_id);
-      const etapaInicial = responsavel ? 'distribuido' : 'cadastrado';
+      const responsavel = ajInt.modo_operacao === 'individual'
+        ? u.id
+        : await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }) ?? resp ?? u.id, u.conta_id);
+      const etapaInicial = ajInt.modo_operacao === 'individual' ? 'em_elaboracao' : (responsavel ? 'distribuido' : 'cadastrado');
       const prazo = await transacao(async () => {
         const z = await linha(
-          `INSERT INTO prazos (processo_id, cliente_id, intimacao_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
-          [i.processo_id, clienteId, id, descricao, inicio, dias, uteis, vencimento, prazoInterno, prioridade, observacoes, alertas, etapaInicial, responsavel, u.id],
+          `INSERT INTO prazos (processo_id, cliente_id, intimacao_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por, justificativa_termo_inicial)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
+          [i.processo_id, clienteId, id, descricao, inicio, dias, uteis, vencimento, prazoInterno, prioridade, observacoes, alertas, etapaInicial, responsavel, u.id, justificativaTermo || null],
         );
         await query(
           `UPDATE intimacoes SET lida_em = COALESCE(lida_em, now()), lida_por = COALESCE(lida_por, $2),
@@ -249,6 +259,9 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
         );
         return z;
       });
+      if (justificativaTermo) {
+        await registrarAuditoria({ contaId: u.conta_id, usuarioId: u.id, acao: 'prazo.termo_inicial.republicacao', entidade: 'prazo', entidadeId: prazo.id, detalhes: { intimacao_id: id, termo_sugerido: rep.primeira_publicacao, termo_escolhido: inicio, justificativa: justificativaTermo } });
+      }
       const obsRep = rep.republicada ? ` Republicação: a 1ª disponibilização foi em ${rep.primeira_disponibilizacao} (publicada em ${rep.primeira_publicacao}).` : '';
       return [201, { prazo, base_sugerida: sug.base, aviso_republicacao: rep.aviso_republicacao, avisos: avisosDoCalendario(calendario, tribunal, inicio, vencimento), observacao: `Disponibilizada em ${i.data_disponibilizacao}, publicada em ${i.data_publicacao}; o prazo começa no 1º dia útil seguinte ao início (${inicio}).${obsRep} Vencimento estimado: confira no tribunal.` }];
     }

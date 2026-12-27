@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { FileDown, Plus } from 'lucide-react';
+import { AlertTriangle, Check, FileDown, Plus, X } from 'lucide-react';
 import {
   criarOcorrenciaProcesso,
   listarOcorrenciasProcesso,
+  validarRecalculoOcorrencia,
   type OcorrenciaProcesso,
 } from '../lib/api-controladoria';
 import { dataBr } from '../ui/kit';
@@ -35,6 +36,7 @@ export function SecaoOcorrencias({
   const [motivo, setMotivo] = useState('');
   const [doc, setDoc] = useState<{ nome: string; mime: string; base64: string } | null>(null);
   const [salvando, setSalvando] = useState(false);
+  const [alertaPreventivo, setAlertaPreventivo] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
 
   async function carregar() {
@@ -65,6 +67,7 @@ export function SecaoOcorrencias({
     if (!motivo.trim()) return;
     setSalvando(true);
     setErro(null);
+    setAlertaPreventivo(null);
     try {
       const r = await criarOcorrenciaProcesso(processoId, {
         prazo_id: prazoId ? Number(prazoId) : null,
@@ -79,6 +82,7 @@ export function SecaoOcorrencias({
       setMotivo('');
       setNovoTermo('');
       setDoc(null);
+      if (r.alerta_preventivo) setAlertaPreventivo(r.alerta_preventivo);
       await carregar();
       if (r.prazo_atualizado) aoAlterarPrazo();
     } catch (err: unknown) {
@@ -88,9 +92,33 @@ export function SecaoOcorrencias({
     }
   }
 
+  async function validarRecalculo(ocId: number, acao: 'aprovar' | 'rejeitar') {
+    let motivoVal: string | undefined;
+    if (acao === 'rejeitar') {
+      const resp = window.prompt('Informe o motivo da rejeição do recálculo:');
+      if (!resp || resp.trim().length < 3) return;
+      motivoVal = resp.trim();
+    }
+    setErro(null);
+    try {
+      const r = await validarRecalculoOcorrencia(ocId, { acao, motivo: motivoVal });
+      setAlertaPreventivo(null);
+      await carregar();
+      if (r.prazo_atualizado) aoAlterarPrazo();
+    } catch (err: unknown) {
+      setErro(err instanceof Error ? err.message : 'Erro ao validar recálculo.');
+    }
+  }
+
   return (
     <div className="space-y-4">
       {erro && <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">{erro}</div>}
+      {alertaPreventivo && (
+        <div className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-900">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>{alertaPreventivo}</span>
+        </div>
+      )}
       {podeEditar && (
         <form onSubmit={enviar} className="rounded-2xl bg-[#faf9f7] border border-black/[0.06] p-3.5 space-y-2.5">
           <div className="text-xs font-semibold text-[#1c2026]">Registrar ocorrência processual</div>
@@ -138,8 +166,42 @@ export function SecaoOcorrencias({
               )}
             </div>
             <p className="text-neutral-600">{o.motivo}</p>
-            {o.novo_termo_inicial && (
-              <div className="text-[11px] text-amber-800">Novo termo inicial aplicado: {dataBr(o.novo_termo_inicial.slice(0, 10))}</div>
+            {o.recalculo_status === 'pendente_aprovacao' && o.vencimento_sugerido && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 space-y-2 text-[11px] text-amber-950">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>Recálculo pendente:</strong> vigente {o.vencimento_anterior ? dataBr(o.vencimento_anterior.slice(0, 10)) : '—'} {'->'} sugerido {dataBr(o.vencimento_sugerido.slice(0, 10))}
+                  </span>
+                  {o.data_mais_proxima && (
+                    <span className="font-semibold text-red-700">
+                      Alerta preventivo (data mais próxima): {dataBr(o.data_mais_proxima.slice(0, 10))}
+                    </span>
+                  )}
+                </div>
+                {podeEditar && (
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={() => void validarRecalculo(o.id, 'aprovar')} className="inline-flex items-center gap-1 rounded-full bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-medium cursor-pointer">
+                      <Check className="w-3 h-3" /> Aprovar recálculo
+                    </button>
+                    <button type="button" onClick={() => void validarRecalculo(o.id, 'rejeitar')} className="inline-flex items-center gap-1 rounded-full border border-red-300 bg-white text-red-700 px-2.5 py-1 text-[11px] font-medium cursor-pointer">
+                      <X className="w-3 h-3" /> Rejeitar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {o.recalculo_status === 'aprovado' && o.vencimento_sugerido && (
+              <div className="text-[11px] text-emerald-700">
+                Recálculo aprovado ({dataBr(o.vencimento_sugerido.slice(0, 10))}){o.validado_por_nome ? ` por ${o.validado_por_nome}` : ''}.
+              </div>
+            )}
+            {o.recalculo_status === 'rejeitado' && (
+              <div className="text-[11px] text-red-700">
+                Recálculo rejeitado{o.validacao_motivo ? `: ${o.validacao_motivo}` : ''} (data fatal vigente mantida).
+              </div>
+            )}
+            {o.novo_termo_inicial && o.recalculo_status === 'nao_aplicavel' && (
+              <div className="text-[11px] text-amber-800">Novo termo inicial registrado: {dataBr(o.novo_termo_inicial.slice(0, 10))}</div>
             )}
           </div>
         ))}

@@ -7,6 +7,23 @@ import { ufValida, fusoDaUF, fusoValido } from './fusos.js';
 
 const MODOS_VALIDOS = new Set(['escritorio', 'individual']);
 const FAIXAS_PARADO = new Set([30, 60, 90, 180]);
+export const REGRAS_ETAPAS_PADRAO = {
+  bloquear_saltos: true,
+  exigir_conferencia_para_aprovar: true,
+  permitir_excecao_autorizada: true,
+};
+
+function normalizarRegrasEtapas(raw, modoOperacao) {
+  const base = modoOperacao === 'individual'
+    ? { bloquear_saltos: false, exigir_conferencia_para_aprovar: false, permitir_excecao_autorizada: true }
+    : REGRAS_ETAPAS_PADRAO;
+  if (!raw || typeof raw !== 'object') return { ...base };
+  return {
+    bloquear_saltos: typeof raw.bloquear_saltos === 'boolean' ? raw.bloquear_saltos : base.bloquear_saltos,
+    exigir_conferencia_para_aprovar: typeof raw.exigir_conferencia_para_aprovar === 'boolean' ? raw.exigir_conferencia_para_aprovar : base.exigir_conferencia_para_aprovar,
+    permitir_excecao_autorizada: typeof raw.permitir_excecao_autorizada === 'boolean' ? raw.permitir_excecao_autorizada : base.permitir_excecao_autorizada,
+  };
+}
 
 // uf: estado do escritório (opcional). fuso: o escolhido; sem ele, o da UF; sem UF, o do servidor (APP_TIMEZONE).
 export async function lerAjustes() {
@@ -16,12 +33,13 @@ export async function lerAjustes() {
   const fuso = fusoValido(d.fuso) ? d.fuso : (uf ? fusoDaUF(uf) : FUSO);
   const modo_operacao = MODOS_VALIDOS.has(d.modo_operacao) ? d.modo_operacao : 'escritorio';
   const dias_sem_movimentacao = FAIXAS_PARADO.has(Number(d.dias_sem_movimentacao)) ? Number(d.dias_sem_movimentacao) : 90;
-  return { limites: { ...LIMITES_PADRAO, ...(d.limites || {}) }, feriados: Array.isArray(d.feriados) ? d.feriados : [], uf, fuso, modo_operacao, dias_sem_movimentacao };
+  const regras_etapas = normalizarRegrasEtapas(d.regras_etapas, modo_operacao);
+  return { limites: { ...LIMITES_PADRAO, ...(d.limites || {}) }, feriados: Array.isArray(d.feriados) ? d.feriados : [], uf, fuso, modo_operacao, dias_sem_movimentacao, regras_etapas };
 }
 
 export async function rotasAjustes(req, caminho, corpo, u) {
   if (caminho !== '/api/ajustes') return null;
-  if (req.method === 'GET') return [200, { ...(await lerAjustes()), padrao: { limites: LIMITES_PADRAO } }];
+  if (req.method === 'GET') return [200, { ...(await lerAjustes()), padrao: { limites: LIMITES_PADRAO, regras_etapas: REGRAS_ETAPAS_PADRAO } }];
   if (req.method === 'PUT') {
     if (u.papel !== 'dono') falha(403, 'Só o responsável pelo escritório muda os ajustes.');
     const atual = await lerAjustes();
@@ -60,9 +78,16 @@ export async function rotasAjustes(req, caminho, corpo, u) {
       if (!FAIXAS_PARADO.has(n)) falha(400, 'dias_sem_movimentacao precisa ser 30, 60, 90 ou 180.');
       dias_sem_movimentacao = n;
     }
+    let regras_etapas = normalizarRegrasEtapas(atual.regras_etapas, modo_operacao);
+    if (corpo.regras_etapas !== undefined) {
+      if (!corpo.regras_etapas || typeof corpo.regras_etapas !== 'object') falha(400, 'regras_etapas inválido.');
+      regras_etapas = normalizarRegrasEtapas({ ...regras_etapas, ...corpo.regras_etapas }, modo_operacao);
+    } else if (corpo.modo_operacao !== undefined && corpo.modo_operacao !== atual.modo_operacao) {
+      regras_etapas = normalizarRegrasEtapas(null, modo_operacao);
+    }
     await query(`INSERT INTO ajustes (dados) VALUES ($1)
       ON CONFLICT (conta_id) DO UPDATE SET dados = EXCLUDED.dados, atualizado_em = LOCALTIMESTAMP(0)`,
-    [JSON.stringify({ limites, feriados, uf, fuso: fusoEscolhido, modo_operacao, dias_sem_movimentacao })]);
+    [JSON.stringify({ limites, feriados, uf, fuso: fusoEscolhido, modo_operacao, dias_sem_movimentacao, regras_etapas })]);
     return [200, await lerAjustes()];
   }
   return null;
