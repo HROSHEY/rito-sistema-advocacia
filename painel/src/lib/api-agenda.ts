@@ -157,3 +157,78 @@ export const tarefasApi = {
   acao: (id: number, acao: AcaoTarefa) =>
     api<{ tarefa: Tarefa; saiu_do_radar: boolean }>(`/api/tarefas/${id}/${acao}`, { method: 'POST', body: {} }),
 };
+
+// ---------------------------------------------------------------- agenda unificada & integrações externas
+export type CategoriaAgendaUnificada = 'audiencia' | 'compromisso' | 'prazo_fatal' | 'prazo_interno' | 'tarefa';
+
+export interface ItemAgendaUnificada {
+  uid: string;
+  entidade_tipo: 'compromisso' | 'prazo' | 'prazo_interno' | 'tarefa';
+  entidade_id: number;
+  categoria: CategoriaAgendaUnificada;
+  subtipo: string;
+  titulo: string;
+  data: string;
+  inicio: string;
+  dia_inteiro: boolean;
+  situacao: string;
+  prioridade: 'normal' | 'alta' | 'urgente';
+  atrasado?: boolean;
+  conferido?: boolean;
+  responsavel_id: number | null;
+  responsavel_nome: string | null;
+  cliente_id: number | null;
+  cliente_nome: string | null;
+  processo_id: number | null;
+  numero_cnj: string | null;
+  sigiloso?: boolean;
+  intimacao_id?: number | null;
+  local?: string | null;
+  modalidade?: ModalidadeCompromisso;
+}
+
+export interface AgendaConexao {
+  id: number;
+  provedor: 'google' | 'outlook';
+  modo_autenticacao: 'oauth' | 'ical';
+  email_externo: string | null;
+  calendario_id: string;
+  fuso: string;
+  ocultar_sigilo: boolean;
+  incluir_prazos: boolean;
+  incluir_audiencias: boolean;
+  incluir_tarefas: boolean;
+  ical_url: string;
+  tem_oauth: boolean;
+  ultima_sincronizacao: string | null;
+  ultimo_erro: string | null;
+  ativo: boolean;
+}
+
+export const agendaInteligenteApi = {
+  unificada: (filtro: { de: string; ate: string; responsavel_id?: number; cliente_id?: number; incluir_concluidos?: boolean }) => {
+    const p = new URLSearchParams({ de: filtro.de, ate: filtro.ate });
+    if (filtro.responsavel_id) p.set('responsavel_id', String(filtro.responsavel_id));
+    if (filtro.cliente_id) p.set('cliente_id', String(filtro.cliente_id));
+    if (filtro.incluir_concluidos) p.set('incluir_concluidos', 'true');
+    return api<{ periodo: { de: string; ate: string }; itens: ItemAgendaUnificada[] }>(`/api/agenda/unificada?${p.toString()}`);
+  },
+  conexoes: () =>
+    api<{ conexoes: AgendaConexao[]; oauth_disponivel: { google: boolean; outlook: boolean } }>('/api/agenda/conexoes'),
+  conectar: (dados: {
+    provedor: 'google' | 'outlook';
+    email_externo?: string;
+    fuso?: string;
+    ocultar_sigilo?: boolean;
+    incluir_prazos?: boolean;
+    incluir_audiencias?: boolean;
+    incluir_tarefas?: boolean;
+    access_token?: string;
+  }) => api<{ conexao: AgendaConexao }>('/api/agenda/conexoes', { method: 'POST', body: dados }),
+  atualizarConexao: (id: number, dados: Partial<Pick<AgendaConexao, 'fuso' | 'ocultar_sigilo' | 'incluir_prazos' | 'incluir_audiencias' | 'incluir_tarefas' | 'ativo'>>) =>
+    api<{ conexao: AgendaConexao }>(`/api/agenda/conexoes/${id}`, { method: 'PATCH', body: dados }),
+  removerConexao: (id: number) =>
+    api<{ ok: boolean }>(`/api/agenda/conexoes/${id}`, { method: 'DELETE' }),
+  sincronizar: (id: number) =>
+    api<{ modo: string; sincronizados: number; criados: number; atualizados: number; ignorados: number }>(`/api/agenda/conexoes/${id}/sincronizar`, { method: 'POST', body: {} }),
+};

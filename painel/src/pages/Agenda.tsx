@@ -1,5 +1,6 @@
 import { Pagina, Topo } from '../ui/kit';
 import { SeletorCliente } from '../components/SeletorCliente';
+import { AgendaUnificadaView, ModalConexoesAgenda } from '../components/AgendaUnificada';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
@@ -201,7 +202,8 @@ interface Props {
 }
 
 export function PaginaAgenda({ sessao, buscaGlobal }: Props) {
-  const [aba, setAba] = useState<'agenda' | 'tarefas'>('agenda');
+  const [aba, setAba] = useState<'unificada' | 'agenda' | 'tarefas'>('unificada');
+  const [modalConexoes, setModalConexoes] = useState(false);
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [processos, setProcessos] = useState<ProcessoResumo[]>([]);
   const [equipe, setEquipe] = useState<MembroEquipe[]>([]);
@@ -215,16 +217,23 @@ export function PaginaAgenda({ sessao, buscaGlobal }: Props) {
   return (
     <Pagina>
       <Topo
-        titulo={aba === 'agenda' ? 'Agenda' : 'Tarefas'}
+        titulo={aba === 'tarefas' ? 'Tarefas' : 'Agenda'}
         acoes={
-          <nav className="k-abas" aria-label="Agenda ou tarefas">
-            <button type="button" data-ativo={aba === 'agenda'} onClick={() => setAba('agenda')}><CalendarIcon className="w-3.5 h-3.5" /> Agenda</button>
+          <nav className="k-abas" aria-label="Visão da agenda">
+            <button type="button" data-ativo={aba === 'unificada'} onClick={() => setAba('unificada')}><CalendarClock className="w-3.5 h-3.5" /> Visão unificada</button>
+            <button type="button" data-ativo={aba === 'agenda'} onClick={() => setAba('agenda')}><CalendarIcon className="w-3.5 h-3.5" /> Compromissos</button>
             <button type="button" data-ativo={aba === 'tarefas'} onClick={() => setAba('tarefas')}><ClipboardList className="w-3.5 h-3.5" /> Tarefas</button>
           </nav>
         }
       />
 
-      {aba === 'agenda' ? (
+      {aba === 'unificada' ? (
+        <AgendaUnificadaView
+          equipe={equipe}
+          clientes={clientes}
+          onAbrirConexoes={() => setModalConexoes(true)}
+        />
+      ) : aba === 'agenda' ? (
         <AbaCompromissos
           sessao={sessao}
           buscaGlobal={buscaGlobal}
@@ -241,6 +250,8 @@ export function PaginaAgenda({ sessao, buscaGlobal }: Props) {
           equipe={equipe}
         />
       )}
+
+      {modalConexoes && <ModalConexoesAgenda onFechar={() => setModalConexoes(false)} />}
     </Pagina>
   );
 }

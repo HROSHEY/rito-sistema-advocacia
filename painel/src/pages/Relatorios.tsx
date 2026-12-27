@@ -1,6 +1,6 @@
-// Relatórios: prazos, produtividade, carteira e dinheiro num período — cada bloco exporta em CSV.
+// Relatórios: prazos, produtividade, publicações, carteira e dinheiro — com filtros e exportação em CSV, Excel (.xlsx) e PDF.
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Briefcase, CalendarClock, Clock, Download, TrendingUp, UserPlus, Users, Wallet } from 'lucide-react';
+import { AlertTriangle, Briefcase, CalendarClock, Clock, Download, FileSpreadsheet, FileText, MailOpen, ShieldCheck, TrendingUp, UserPlus, Users, Wallet } from 'lucide-react';
 import { ErroApi, type SessaoRito } from '../lib/api';
 import { relatoriosApi, type Relatorios } from '../lib/api-relatorios';
 import { hojeIso } from '../lib/format';
@@ -19,19 +19,32 @@ const csvBtn = (onClick: () => void) => (
   <button type="button" className="sl-btn-claro sl-btn-mini" onClick={onClick}><Download className="w-3.5 h-3.5" /> CSV</button>
 );
 const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 100)}%` : '—');
+const rotuloSemana = (iso: string) => {
+  const [, m, d] = iso.split('-');
+  return m && d ? `${d}/${m}` : iso;
+};
 
 export function PaginaRelatorios(_: { sessao: SessaoRito }) {
   const [periodo, setPeriodo] = useState<Periodo>('6');
+  const [responsavelId, setResponsavelId] = useState('');
+  const [clienteId, setClienteId] = useState('');
+  const [area, setArea] = useState('');
   const [r, setR] = useState<Relatorios | null>(null);
   const [erro, setErro] = useState<string | null>(null);
 
+  const de = inicio(Number(periodo));
+
   useEffect(() => {
     let vivo = true;
-    relatoriosApi.relatorios(inicio(Number(periodo)))
+    relatoriosApi.relatorios(de, undefined, {
+      responsavel_id: responsavelId || undefined,
+      cliente_id: clienteId || undefined,
+      area: area || undefined,
+    })
       .then((d) => { if (vivo) { setR(d); setErro(null); } })
       .catch((e) => { if (vivo) setErro(e instanceof ErroApi ? e.message : 'Não foi possível carregar os relatórios.'); });
     return () => { vivo = false; };
-  }, [periodo]);
+  }, [de, responsavelId, clienteId, area]);
 
   const mesAtual = rotuloMes(hojeIso().slice(0, 7));
   const sufixo = `${r?.periodo.de || ''}_${r?.periodo.ate || ''}`;
@@ -42,34 +55,139 @@ export function PaginaRelatorios(_: { sessao: SessaoRito }) {
   const totLeads = leads.reduce((s, l) => s + l.total, 0);
   const convLeads = leads.reduce((s, l) => s + l.convertidos, 0);
 
+  const filtrosExport = {
+    de,
+    responsavel_id: responsavelId || undefined,
+    cliente_id: clienteId || undefined,
+    area: area || undefined,
+  };
+
   return (
     <Pagina>
       <Topo
         lado={<span className="k-suave text-[14px]">{r ? `${dataBr(r.periodo.de)} a ${dataBr(r.periodo.ate)}` : 'carregando…'}</span>}
         titulo="Relatórios"
-        sub="Como o escritório andou no período: prazos, horas, clientes e dinheiro."
+        sub="Indicadores gerenciais de prazos, publicações, equipe, carteira e financeiro."
         acoes={
-          <div className="sl-segmento">
-            {(['3', '6', '12'] as Periodo[]).map((p) => (
-              <button key={p} type="button" data-ativo={periodo === p} onClick={() => setPeriodo(p)}>{p} meses</button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="sl-segmento">
+              {(['3', '6', '12'] as Periodo[]).map((p) => (
+                <button key={p} type="button" data-ativo={periodo === p} onClick={() => setPeriodo(p)}>{p} meses</button>
+              ))}
+            </div>
+            <a
+              href={relatoriosApi.exportarUrl('xlsx', filtrosExport)}
+              className="sl-btn-claro sl-btn-mini"
+              download
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel (.xlsx)
+            </a>
+            <a
+              href={relatoriosApi.exportarUrl('pdf', filtrosExport)}
+              className="sl-btn-escuro sl-btn-mini"
+              download
+            >
+              <FileText className="w-3.5 h-3.5" /> PDF
+            </a>
           </div>
         }
       />
+
+      {r?.filtros_opcoes && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-black/[0.06] bg-white px-4 py-3">
+          <span className="text-xs font-medium text-neutral-500 mr-1">Filtros:</span>
+          <select
+            aria-label="Filtrar por responsável"
+            value={responsavelId}
+            onChange={(e) => setResponsavelId(e.target.value)}
+            className="rounded-xl border border-black/10 bg-[#faf9f7] px-3 py-1.5 text-xs"
+          >
+            <option value="">Todos os responsáveis</option>
+            {r.filtros_opcoes.responsaveis.map((u) => (
+              <option key={u.id} value={String(u.id)}>{u.nome}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Filtrar por cliente"
+            value={clienteId}
+            onChange={(e) => setClienteId(e.target.value)}
+            className="rounded-xl border border-black/10 bg-[#faf9f7] px-3 py-1.5 text-xs max-w-[220px]"
+          >
+            <option value="">Todos os clientes</option>
+            {r.filtros_opcoes.clientes.map((c) => (
+              <option key={c.id} value={String(c.id)}>{c.nome}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Filtrar por área"
+            value={area}
+            onChange={(e) => setArea(e.target.value)}
+            className="rounded-xl border border-black/10 bg-[#faf9f7] px-3 py-1.5 text-xs"
+          >
+            <option value="">Todas as áreas</option>
+            {r.filtros_opcoes.areas.map((a) => (
+              <option key={a} value={a}>{a}</option>
+            ))}
+          </select>
+          {(responsavelId || clienteId || area) && (
+            <button
+              type="button"
+              onClick={() => { setResponsavelId(''); setClienteId(''); setArea(''); }}
+              className="text-xs font-medium text-neutral-600 hover:text-black underline ml-1 cursor-pointer"
+            >
+              Limpar filtros
+            </button>
+          )}
+        </div>
+      )}
+
       {erro && <div className="k-aviso" data-tom="urgente"><AlertTriangle className="w-4 h-4 mt-0.5" />{erro}</div>}
 
       <div className="k-grade k-g4">
-          {r?.prazos ? (
-            <Kpi escuro icone={CalendarClock} rotulo="Prazos cumpridos no prazo" valor={r.prazos.taxa_no_prazo == null ? '—' : `${r.prazos.taxa_no_prazo.toLocaleString('pt-BR')}%`}
-              nota={`${r.prazos.cumpridos} cumpridos · ${r.prazos.perdidos} perdidos`} />
-          ) : <Kpi escuro icone={Users} rotulo="Clientes ativos" valor={r?.clientes.ativos ?? '—'} nota={`${r?.clientes.todos ?? 0} no total`} />}
-          <Kpi icone={AlertTriangle} rotulo="Prazos atrasados agora" valor={r?.prazos ? r.prazos.atrasados : '—'} tom={r?.prazos?.atrasados ? 'urgente' : 'ok'}
-            nota={r?.prazos ? `${r.prazos.abertos} em aberto` : 'sem acesso ao jurídico'} />
+        {r?.prazos ? (
+          <Kpi escuro icone={CalendarClock} rotulo="Cumpridos no prazo fatal" valor={r.prazos.taxa_no_prazo == null ? '—' : `${r.prazos.taxa_no_prazo.toLocaleString('pt-BR')}%`}
+            nota={`${r.prazos.cumpridos} cumpridos · ${r.prazos.perdidos} perdidos`} />
+        ) : <Kpi escuro icone={Users} rotulo="Clientes ativos" valor={r?.clientes.ativos ?? '—'} nota={`${r?.clientes.todos ?? 0} no total`} />}
+        <Kpi icone={ShieldCheck} rotulo="Cumpridos no prazo interno" valor={r?.prazos?.taxa_prazo_interno == null ? '—' : `${r.prazos.taxa_prazo_interno.toLocaleString('pt-BR')}%`}
+          nota={r?.prazos ? `${r.prazos.no_prazo_interno ?? 0}/${r.prazos.total_com_prazo_interno ?? 0} com meta interna` : 'sem acesso ao jurídico'}
+          tom={r?.prazos?.taxa_prazo_interno != null && r.prazos.taxa_prazo_interno >= 80 ? 'ok' : undefined} />
+        <Kpi icone={AlertTriangle} rotulo="Fila revisão / sem conferência" valor={r?.prazos ? `${r.prazos.aguardando_revisao ?? 0} / ${r.prazos.sem_conferencia ?? 0}` : '—'}
+          tom={r?.prazos?.atrasados ? 'urgente' : 'ok'}
+          nota={r?.prazos ? `${r.prazos.atrasados} atrasados · ${r.prazos.abertos} abertos` : 'sem acesso ao jurídico'} />
+        <Kpi icone={MailOpen} rotulo="Publicações não tratadas" valor={r?.publicacoes ? r.publicacoes.nao_tratadas : '—'}
+          tom={r?.publicacoes?.nao_tratadas ? 'urgente' : 'ok'}
+          nota={r?.publicacoes ? `${r.publicacoes.tratadas} tratadas · ${r.publicacoes.ciencia_simples} ciência` : 'sem acesso ao jurídico'} />
+      </div>
+
+      {r?.prazos && (
+        <div className="k-grade k-g4">
           <Kpi icone={Clock} rotulo="Horas lançadas" valor={r?.produtividade ? horasMin(totalHoras) : '—'}
             nota={r?.produtividade ? `${r.produtividade.por_pessoa.length} pessoa${r.produtividade.por_pessoa.length === 1 ? '' : 's'}` : 'só para quem fatura'} />
           <Kpi icone={Wallet} rotulo="Recebido no período" valor={r?.financeiro ? reais(entradas, true) : '—'}
             nota={r?.financeiro ? `${reais(saidas, true)} em despesas` : 'só para quem fatura'} tom={r?.financeiro ? 'ok' : undefined} />
-      </div>
+          <Kpi icone={Briefcase} rotulo="Processos ativos" valor={r.processos?.ativos ?? 0} nota={`${r.processos?.total ?? 0} cadastrados`} />
+          <Kpi icone={Users} rotulo="Clientes ativos" valor={r.clientes.ativos} nota={`${r.clientes.todos} no total`} />
+        </div>
+      )}
+
+      {r?.publicacoes && (
+        <div className="k-grade k-g-2-1">
+          <Grupo cartao icone={MailOpen} titulo="Publicações por semana" extra={<Legenda series={[{ nome: 'Recebidas' }, { nome: 'Tratadas', tom: '2' }]} />}>
+            <GraficoHastes
+              series={[{ nome: 'Recebidas' }, { nome: 'Tratadas', tom: '2' }]}
+              atual={r.publicacoes.por_semana.length ? rotuloSemana(r.publicacoes.por_semana[r.publicacoes.por_semana.length - 1].semana) : ''}
+              dados={r.publicacoes.por_semana.map((s) => ({ rotulo: rotuloSemana(s.semana), valores: [s.recebidas, s.tratadas] }))}
+            />
+          </Grupo>
+          <Grupo cartao icone={MailOpen} titulo="Tratamento de publicações" destaque={<>{r.publicacoes.no_periodo}<small>no período</small></>}>
+            <Ranking itens={[
+              { nome: 'Não tratadas (fila)', valor: r.publicacoes.nao_tratadas },
+              { nome: 'Tratadas com atividades', valor: r.publicacoes.tratadas },
+              { nome: 'Ciência simples', valor: r.publicacoes.ciencia_simples },
+            ]} />
+          </Grupo>
+        </div>
+      )}
 
       {r?.prazos && (
         <div className="k-grade k-g-2-1">
@@ -85,8 +203,8 @@ export function PaginaRelatorios(_: { sessao: SessaoRito }) {
 
       {r?.prazos && (
         <Grupo cartao icone={Users} titulo="Prazos por responsável" extra={csvBtn(() => baixarCsv(`prazos-por-responsavel_${sufixo}.csv`,
-          ['Responsável', 'Cumpridos', 'Em aberto', 'Atrasados', 'Perdidos'],
-          r.prazos!.por_pessoa.map((p) => [p.nome, p.cumpridos, p.abertos, p.atrasados, p.perdidos])))}>
+          ['Responsável', 'Cumpridos', 'Em aberto', 'Atrasados', 'Perdidos', 'Aguardando revisão'],
+          r.prazos!.por_pessoa.map((p) => [p.nome, p.cumpridos, p.abertos, p.atrasados, p.perdidos, p.aguardando_revisao ?? 0])))}>
           <Tabela
             linhas={r.prazos.por_pessoa}
             chave={(p) => p.nome}
@@ -96,6 +214,7 @@ export function PaginaRelatorios(_: { sessao: SessaoRito }) {
               { id: 'nome', titulo: 'Responsável', celula: (p) => <b className="font-medium">{p.nome}</b> },
               { id: 'cump', titulo: 'Cumpridos', classe: 'k-num', celula: (p) => p.cumpridos },
               { id: 'ab', titulo: 'Em aberto', classe: 'k-num', celula: (p) => p.abertos },
+              { id: 'rev', titulo: 'Revisão', classe: 'k-num', celula: (p) => p.aguardando_revisao ?? 0 },
               { id: 'atr', titulo: 'Atrasados', classe: 'k-num', celula: (p) => (p.atrasados ? <span className="k-texto-urgente">{p.atrasados}</span> : 0) },
               { id: 'perd', titulo: 'Perdidos', classe: 'k-num', celula: (p) => (p.perdidos ? <span className="k-texto-urgente">{p.perdidos}</span> : 0) },
               { id: 'sit', titulo: '', classe: 'k-acao', celula: (p) => (p.atrasados ? <Pilula tom="urgente">Atenção</Pilula> : <Pilula tom="ok">Em dia</Pilula>) },
