@@ -232,4 +232,24 @@ test('Fase 5 — Motor único, travas de conferência, concorrência, auditoria 
   const audRetroB = await req('GET', '/api/prazos/auditoria-retroativa', undefined, cCarlos);
   assert.equal(audRetroB.status, 200);
   assert.equal(audRetroB.dados.total_analisados, 0);
+
+  // 11. Onboarding no primeiro acesso de novo escritório
+  assert.equal(cadA.dados.conta.onboarding_pendente, true);
+  const onb = await req('POST', '/api/auth/onboarding', {
+    escritorio: 'Escritório Blindagem A Atualizado',
+    nome: 'Dra. Alice Silva',
+    oab: '100001/RJ',
+    uf: 'RJ',
+    modo_operacao: 'escritorio',
+    nova_senha: 'NovaSenhaForte!2026',
+  }, cAlice);
+  assert.equal(onb.status, 200);
+  assert.equal(onb.dados.conta.onboarding_pendente, false);
+  assert.equal(onb.dados.conta.nome, 'Escritório Blindagem A Atualizado');
+  const loginNovo = await req('POST', '/api/auth/entrar', {
+    email: 'alice@blindagem.test',
+    senha: 'NovaSenhaForte!2026',
+  });
+  assert.equal(loginNovo.status, 200);
+  assert.equal(loginNovo.dados.conta.onboarding_pendente, false);
 });

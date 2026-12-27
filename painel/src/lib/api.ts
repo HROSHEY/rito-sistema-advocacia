@@ -20,6 +20,7 @@ export interface SessaoRito {
   conta: {
     id: number;
     nome: string;
+    onboarding_pendente?: boolean;
   };
   permissoes: {
     juridico: boolean;
@@ -590,6 +591,15 @@ export const authApi = {
     senha: string;
     oab?: string;
   }) => api<SessaoRito>('/api/auth/cadastro', { method: 'POST', body: dados }).then((s) => { esquecerEquipe(); return s; }),
+  onboarding: (dados: {
+    escritorio?: string;
+    nome?: string;
+    email?: string;
+    oab?: string;
+    nova_senha?: string;
+    uf?: string;
+    modo_operacao?: 'escritorio' | 'individual';
+  }) => api<SessaoRito>('/api/auth/onboarding', { method: 'POST', body: dados }),
   sair: () => api<{ ok: boolean }>('/api/auth/sair', { method: 'POST', body: {} }).finally(esquecerEquipe),
 };
 

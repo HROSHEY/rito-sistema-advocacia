@@ -10,6 +10,7 @@ import { banco, bancoAberto, query, linha, linhas, transacao } from './db.js';
 import { falha, texto, opcao, inteiro, verificarSetupTokenCadastro } from './http.js';
 import { gerarSegredoTotp, uriOtpAuth, verificarTotp } from './totp.js';
 import { cifrar, decifrar, podeGuardarSegredos, CONTEXTO } from './segredos.js';
+import { registrarAuditoria } from './auditoria.js';
 
 export const PAPEIS = {
   dono: { rotulo: 'Advogado(a) responsável', juridico: true, advogado: true, admin: true },
@@ -147,7 +148,7 @@ export async function usuarioDaRequisicao(req) {
   const token = lerCookie(req, COOKIE);
   if (!token || token.length > 100) return null;
   const { rows } = await banco().query(`
-    SELECT u.id, u.conta_id, u.nome, u.email, u.papel, u.oab, u.acesso_processos, u.permissoes_extras, u.cargo_id, u.totp_ativo, c.nome AS conta_nome, s.id AS sessao,
+    SELECT u.id, u.conta_id, u.nome, u.email, u.papel, u.oab, u.acesso_processos, u.permissoes_extras, u.cargo_id, u.totp_ativo, c.nome AS conta_nome, c.onboarding_pendente, s.id AS sessao,
       s.expira_em < LOCALTIMESTAMP(0) + make_interval(days => $2) AS renovar
     FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id JOIN contas c ON c.id = u.conta_id
     WHERE s.id = $1 AND s.expira_em > LOCALTIMESTAMP(0) AND u.ativo AND c.ativo
@@ -160,7 +161,7 @@ export async function usuarioDaRequisicao(req) {
 
 const publico = (u) => ({
   usuario: { id: u.id, nome: u.nome, email: u.email, papel: u.papel, papel_rotulo: PAPEIS[u.papel].rotulo, oab: u.oab || null, totp_ativo: !!u.totp_ativo },
-  conta: { id: u.conta_id, nome: u.conta_nome },
+  conta: { id: u.conta_id, nome: u.conta_nome, onboarding_pendente: Boolean(u.onboarding_pendente) },
   permissoes: { juridico: PAPEIS[u.papel].juridico, advogado: PAPEIS[u.papel].advogado, admin: PAPEIS[u.papel].admin,
     processos: veTodosProcessos(u) ? 'todos' : 'selecionados',
     // permissões extras do faturamento (#58); o dono tem todas. O painel usa só para mostrar menus: a API confere de novo.
@@ -208,10 +209,11 @@ export async function rotasAuth(req, res, caminho, corpo) {
     try {
       await cliente.query('BEGIN');
       if ((await cliente.query('SELECT 1 FROM usuarios WHERE lower(email) = $1', [mail])).rowCount) falha(409, 'Já existe uma conta com este e-mail.');
-      const conta = (await cliente.query('INSERT INTO contas (nome) VALUES ($1) RETURNING id, nome', [escritorio])).rows[0];
+      const conta = (await cliente.query('INSERT INTO contas (nome) VALUES ($1) RETURNING id, nome, onboarding_pendente', [escritorio])).rows[0];
       usuario = (await cliente.query(`INSERT INTO usuarios (conta_id, nome, email, senha_hash, papel, oab)
         VALUES ($1, $2, $3, $4, 'dono', $5) RETURNING id, conta_id, nome, email, papel, oab`, [conta.id, nome, mail, hash, oab])).rows[0];
       usuario.conta_nome = conta.nome;
+      usuario.onboarding_pendente = conta.onboarding_pendente;
       await cliente.query('COMMIT');
     } catch (e) { await cliente.query('ROLLBACK').catch(() => {}); throw e; } finally { cliente.release(); }
     await criarSessao(res, usuario.id, req);
@@ -226,7 +228,7 @@ export async function rotasAuth(req, res, caminho, corpo) {
     if (excedeu(`login-ip:${ipDe(req)}`, 30, 15) || excedeu(`login-email-ip:${mail}:${ipDe(req)}`, 8, 15) || excedeu(`login-email:${mail}`, 60, 15)) {
       falha(429, 'Muitas tentativas. Espere alguns minutos e tente de novo.');
     }
-    const u = (await banco().query(`SELECT u.*, c.nome AS conta_nome FROM usuarios u JOIN contas c ON c.id = u.conta_id
+    const u = (await banco().query(`SELECT u.*, c.nome AS conta_nome, c.onboarding_pendente FROM usuarios u JOIN contas c ON c.id = u.conta_id
       WHERE lower(u.email) = $1 AND u.ativo AND c.ativo`, [mail])).rows[0];
     const ok = await conferirSenha(senha, u?.senha_hash || await HASH_FALSO());
     if (!u || !ok) falha(401, 'E-mail ou senha incorretos.');
@@ -256,6 +258,56 @@ export async function rotasConta(req, caminho, corpo, u) {
   if (caminho === '/api/eu' && req.method === 'GET') {
     const extra = await linha('SELECT telefone, foto FROM usuarios WHERE id = $1', [u.id]);
     return [200, comPerfil(publico(u), extra)];
+  }
+
+  if (caminho === '/api/auth/onboarding' && req.method === 'POST') {
+    if (u.papel !== 'dono') falha(403, 'Apenas o responsável pelo escritório pode concluir o onboarding.');
+    const mudar = {};
+    if (corpo.nome !== undefined) mudar.nome = texto(corpo.nome, { campo: 'seu nome', max: 120, obrigatorio: true });
+    if (corpo.oab !== undefined) mudar.oab = texto(corpo.oab, { campo: 'a OAB', max: 20 }) || null;
+    if (corpo.email !== undefined) {
+      const novo = email(corpo.email);
+      if (novo !== limparEmail(u.email)) {
+        if (await linha('SELECT 1 FROM usuarios WHERE lower(email) = $1 AND id <> $2', [novo, u.id])) {
+          falha(409, 'Já existe uma conta com este e-mail.');
+        }
+        mudar.email = novo;
+      }
+    }
+    if (typeof corpo.nova_senha === 'string' && corpo.nova_senha.trim() !== '') {
+      const nova = validarSenha(corpo.nova_senha);
+      mudar.senha_hash = await hashSenha(nova);
+    }
+    const campos = Object.keys(mudar);
+    if (campos.length) {
+      await query(`UPDATE usuarios SET ${campos.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [u.id, ...campos.map((c) => mudar[c])]);
+    }
+    if (corpo.escritorio !== undefined) {
+      const esc = texto(corpo.escritorio, { campo: 'o nome do escritório', max: 120, obrigatorio: true });
+      await query('UPDATE contas SET nome = $2 WHERE id = $1', [u.conta_id, esc]);
+    }
+    if (corpo.uf !== undefined || corpo.modo_operacao !== undefined) {
+      const { rotasAjustes } = await import('./ajustes.js');
+      await rotasAjustes(
+        { method: 'PUT', headers: req.headers, socket: req.socket },
+        '/api/ajustes',
+        {
+          ...(corpo.uf !== undefined ? { uf: corpo.uf } : {}),
+          ...(corpo.modo_operacao !== undefined ? { modo_operacao: corpo.modo_operacao } : {}),
+        },
+        u,
+      );
+    }
+    await query('UPDATE contas SET onboarding_pendente = false WHERE id = $1', [u.conta_id]);
+    await registrarAuditoria({ usuario: u, acao: 'auth.onboarding_concluido', entidade: 'conta', entidadeId: u.conta_id });
+    const atual = await linha(
+      `SELECT u.id, u.conta_id, u.nome, u.email, u.papel, u.oab, u.acesso_processos, u.permissoes_extras, u.cargo_id, u.totp_ativo,
+              u.telefone, u.foto, c.nome AS conta_nome, c.onboarding_pendente
+       FROM usuarios u JOIN contas c ON c.id = u.conta_id WHERE u.id = $1`,
+      [u.id],
+    );
+    atual.cargo = u.cargo || null;
+    return [200, comPerfil(publico(atual), atual)];
   }
 
   // Minha conta: a própria pessoa muda os dados dela. Papel e cargo não (isso é do responsável, em Equipe).

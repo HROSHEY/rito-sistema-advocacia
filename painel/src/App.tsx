@@ -40,6 +40,7 @@ import { authApi, radarApi, type Notificacao, type SessaoRito } from './lib/api'
 import { atendimentoWhatsappApi } from './lib/api-atendimento';
 import { formatarDataDiaMes, hojeIso } from './lib/format';
 import { TelaAuth } from './components/TelaAuth';
+import { TelaOnboarding } from './components/TelaOnboarding';
 import { Notificacoes } from './components/Notificacoes';
 import { Avatar } from './components/Avatar';
 import { RadarInicio, type SecaoDestino } from './components/RadarInicio';
@@ -437,6 +438,19 @@ export function App() {
           atualizarResumo();
           authApi.eu().then(setSessao).catch(() => null); // traz a foto e o telefone (o login não manda)
         }}
+      />
+    );
+  }
+
+  if (sessao.conta.onboarding_pendente && sessao.usuario.papel === 'dono') {
+    return (
+      <TelaOnboarding
+        sessao={sessao}
+        onConcluido={(s) => {
+          setSessao(s);
+          atualizarResumo();
+        }}
+        onSair={sair}
       />
     );
   }
