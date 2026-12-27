@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, Briefcase, Check, Plus, Upload, X } from 'lu
 import { CardMonitoramento, ModalImportar } from './ProcessoDetalhe';
 import { ProcessoAberto } from './ProcessoAberto';
 import { clientesApi, ErroApi, processosApi, type Cliente, type ProcessoResumo, type SessaoRito } from '../lib/api';
+import { cobrarProcessoParado, listarProcessosParados, type ProcessoParado } from '../lib/api-controladoria';
 import { casosApi, type Caso } from '../lib/api-faturamento';
 
 import { Avatar, Busca, Chips, dataBr, Grupo, Pagina, Pilula, Tabela, Topo, Vazio, type Coluna } from '../ui/kit';
@@ -18,7 +19,10 @@ interface Props {
 const processoDaUrl = () => Number(new URLSearchParams(window.location.search).get('processo')) || null;
 
 export function PaginaProcessos({ sessao, buscaGlobal, onAtualizarResumo, onAbrirCaso, onLancarHoras }: Props) {
-  const [aba, setAba] = useState<'todos' | 'novidades' | 'meus'>('todos');
+  const [aba, setAba] = useState<'todos' | 'novidades' | 'meus' | 'parados'>('todos');
+  const [diasParado, setDiasParado] = useState<number>(90);
+  const [parados, setParados] = useState<ProcessoParado[]>([]);
+  const [cobrandoId, setCobrandoId] = useState<number | null>(null);
   const [processos, setProcessos] = useState<ProcessoResumo[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
   // processo aberto na tela detalhada (fica na URL: ?processo=ID)
@@ -153,6 +157,24 @@ export function PaginaProcessos({ sessao, buscaGlobal, onAtualizarResumo, onAbri
     );
   }
 
+  useEffect(() => {
+    if (aba !== 'parados') return;
+    listarProcessosParados(diasParado).then((r) => setParados(r.processos)).catch(() => {});
+  }, [aba, diasParado]);
+
+  async function cobrar(procId: number) {
+    setCobrandoId(procId);
+    setErro(null);
+    try {
+      await cobrarProcessoParado(procId);
+      setAviso('Tarefa de cobrança/andamento criada para este processo.');
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : 'Erro ao criar tarefa de cobrança.');
+    } finally {
+      setCobrandoId(null);
+    }
+  }
+
   const buscaT = buscaLocal.trim().toLowerCase();
   const lista = filtrados.filter((p) => !buscaT || `${p.numero_cnj} ${p.classe || ''} ${p.tribunal || ''} ${p.clientes.map((c) => c.nome).join(' ')}`.toLowerCase().includes(buscaT)
     || p.numero_cnj.replace(/\D/g, '').includes(buscaT.replace(/\D/g, '') || '§'));
@@ -194,9 +216,54 @@ export function PaginaProcessos({ sessao, buscaGlobal, onAtualizarResumo, onAbri
           { id: 'todos', rotulo: 'Todos', qtd: processos.length },
           { id: 'novidades', rotulo: 'Com novidades', qtd: processos.filter((p) => Number(p.movimentacoes_novas || 0) > 0).length },
           { id: 'meus', rotulo: 'Meus', qtd: processos.filter((p) => p.responsavel?.id === sessao.usuario.id).length },
+          { id: 'parados', rotulo: 'Sem movimentação' },
         ]} />
       }>
-        {carregando && !processos.length ? <div className="k-tabela-caixa"><div className="k-vazio">Carregando processos…</div></div> : (
+        {aba === 'parados' ? (
+          <div className="space-y-3 p-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-neutral-600">Processos ativos sem movimentação há pelo menos:</span>
+              <select
+                value={diasParado}
+                onChange={(e) => setDiasParado(Number(e.target.value))}
+                className="rounded-xl border border-black/10 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value={30}>30 dias</option>
+                <option value={60}>60 dias</option>
+                <option value={90}>90 dias</option>
+                <option value={180}>180 dias</option>
+              </select>
+            </div>
+            {parados.length === 0 ? (
+              <Vazio icone={Briefcase} titulo="Nenhum processo parado nesta faixa">Todos os processos tiveram movimentação recente.</Vazio>
+            ) : (
+              <div className="divide-y divide-black/[0.06] rounded-2xl border border-black/[0.08] bg-white">
+                {parados.map((p) => (
+                  <div key={p.id} className="flex items-center justify-between gap-3 p-3.5 text-xs">
+                    <div className="min-w-0 cursor-pointer" onClick={() => abrir(p.id)}>
+                      <div className="k-mono font-medium text-[#1c2026]">{p.numero_cnj}</div>
+                      <div className="text-neutral-500">
+                        {p.tribunal ? `${p.tribunal.toUpperCase()} · ` : ''}
+                        Parado há <strong>{p.dias_parado} dias</strong> (desde {dataBr(p.ultima_data)})
+                        {p.responsavel_nome ? ` · Resp.: ${p.responsavel_nome}` : ''}
+                      </div>
+                    </div>
+                    {juridico && (
+                      <button
+                        type="button"
+                        disabled={cobrandoId === p.id}
+                        onClick={() => void cobrar(p.id)}
+                        className="sl-btn-claro shrink-0 text-xs"
+                      >
+                        {cobrandoId === p.id ? 'Criando...' : 'Cobrar andamento'}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : carregando && !processos.length ? <div className="k-tabela-caixa"><div className="k-vazio">Carregando processos…</div></div> : (
           <Tabela colunas={colProc} linhas={lista} chave={(p) => p.id} onLinha={(p) => abrir(p.id)} reiniciarCom={`${aba}|${buscaLocal}`} rotulo="processos" porPagina={15}
             vazio={<Vazio icone={Briefcase} titulo="Nenhum processo aqui">Cadastre pelo número CNJ: o Rito descobre o tribunal e acompanha o DataJud.</Vazio>} />
         )}

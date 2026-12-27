@@ -608,6 +608,8 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
   const [valores, setValores] = useState<Record<string, string>>({});
   const [padrao, setPadrao] = useState<LimitesRadar | null>(null);
   const [feriados, setFeriados] = useState<string[]>([]);
+  const [modoOperacao, setModoOperacao] = useState<'escritorio' | 'individual'>('escritorio');
+  const [diasParado, setDiasParado] = useState<number>(90);
   const [novoFeriado, setNovoFeriado] = useState('');
   const [carregando, setCarregando] = useState(true);
   const [salvando, setSalvando] = useState(false);
@@ -625,6 +627,8 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
       .then((r) => {
         aplicar(r.limites, r.feriados);
         setPadrao(r.padrao.limites);
+        if (r.modo_operacao) setModoOperacao(r.modo_operacao);
+        if (r.dias_sem_movimentacao) setDiasParado(r.dias_sem_movimentacao);
       })
       .catch((err) => setErro(mensagemDe(err, 'Erro ao carregar os ajustes.')))
       .finally(() => setCarregando(false));
@@ -635,8 +639,10 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
     setErro(null);
     setOk(null);
     try {
-      const r = await ajustesApi.salvar({ limites: limitesEnviar, feriados: lista });
+      const r = await ajustesApi.salvar({ limites: limitesEnviar, feriados: lista, modo_operacao: modoOperacao, dias_sem_movimentacao: diasParado });
       aplicar(r.limites, r.feriados);
+      if (r.modo_operacao) setModoOperacao(r.modo_operacao);
+      if (r.dias_sem_movimentacao) setDiasParado(r.dias_sem_movimentacao);
       setOk(mensagem);
     } catch (err) {
       setErro(mensagemDe(err, 'Erro ao salvar os ajustes.'));
@@ -748,6 +754,40 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
             </button>
           </div>
         )}
+      </Cartao>
+
+      <Cartao
+        titulo="Operação da controladoria"
+        descricao="Escolha entre Rito Escritórios (fluxo completo em 7 etapas e dupla conferência) ou Rito Individual (fluxo enxuto para advogado autônomo) e a faixa padrão de processos parados."
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-neutral-700 mb-1">Modo de operação</label>
+            <select
+              disabled={!podeEditar}
+              value={modoOperacao}
+              onChange={(e) => setModoOperacao(e.target.value as 'escritorio' | 'individual')}
+              className={CLASSE_INPUT}
+            >
+              <option value="escritorio">Rito Escritórios (7 etapas + dupla conferência)</option>
+              <option value="individual">Rito Individual (fluxo simplificado)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-neutral-700 mb-1">Processos sem movimentação</label>
+            <select
+              disabled={!podeEditar}
+              value={diasParado}
+              onChange={(e) => setDiasParado(Number(e.target.value))}
+              className={CLASSE_INPUT}
+            >
+              <option value={30}>30 dias</option>
+              <option value={60}>60 dias</option>
+              <option value={90}>90 dias (padrão)</option>
+              <option value={180}>180 dias</option>
+            </select>
+          </div>
+        </div>
       </Cartao>
 
       {podeEditar && (

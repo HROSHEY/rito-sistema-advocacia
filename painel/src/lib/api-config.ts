@@ -28,12 +28,14 @@ export interface Ajustes {
   limites: LimitesRadar;
   /** feriados locais, AAAA-MM-DD (usados na contagem de prazos) */
   feriados: string[];
+  modo_operacao?: 'escritorio' | 'individual';
+  dias_sem_movimentacao?: number;
 }
 
 export const ajustesApi = {
   obter: () => api<Ajustes & { padrao: { limites: LimitesRadar } }>('/api/ajustes'),
   /** PUT /api/ajustes — os limites enviados são mesclados aos atuais; feriados (se enviados) substituem a lista */
-  salvar: (dados: { limites?: Partial<LimitesRadar>; feriados?: string[] }) =>
+  salvar: (dados: { limites?: Partial<LimitesRadar>; feriados?: string[]; modo_operacao?: 'escritorio' | 'individual'; dias_sem_movimentacao?: number }) =>
     api<Ajustes>('/api/ajustes', { method: 'PUT', body: dados }),
 };
 

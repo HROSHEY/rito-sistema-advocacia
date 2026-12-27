@@ -29,6 +29,7 @@ import {
   type ProcessoResumo,
   type SessaoRito,
 } from '../lib/api';
+import { aplicarModeloAto, listarModelosAtos, type ModeloAto } from '../lib/api-controladoria';
 import {
   consultasApi,
   intimacoesApi,
@@ -665,7 +666,9 @@ function ModalNovaAtividade({
   setErro: Avisar;
 }) {
   const sug = detalhe.prazo_sugerido;
-  const [tipoAtividade, setTipoAtividade] = useState<'prazo' | 'tarefa' | 'compromisso'>('prazo');
+  const [tipoAtividade, setTipoAtividade] = useState<'prazo' | 'tarefa' | 'compromisso' | 'modelo'>('prazo');
+  const [modelos, setModelos] = useState<ModeloAto[]>([]);
+  const [modeloId, setModeloId] = useState('');
   const [clienteId, setClienteId] = useState(detalhe.cliente_sugerido ? String(detalhe.cliente_sugerido.id) : '');
   const [responsavel, setResponsavel] = useState('');
   const [prioridade, setPrioridade] = useState<'normal' | 'alta' | 'urgente'>('normal');
@@ -697,6 +700,15 @@ function ModalNovaAtividade({
 
   const [salvando, setSalvando] = useState(false);
   const [erroLocal, setErroLocal] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (tipoAtividade === 'modelo' && !modelos.length) {
+      listarModelosAtos().then((r) => {
+        setModelos(r.modelos);
+        if (r.modelos[0]) setModeloId(String(r.modelos[0].id));
+      }).catch(() => {});
+    }
+  }, [tipoAtividade, modelos.length]);
 
   async function recalcularPrevia() {
     const n = Number(dias);
@@ -760,6 +772,19 @@ function ModalNovaAtividade({
           responsavel_id: responsavel ? Number(responsavel) : undefined,
         });
         await aoCriar('Tarefa interna criada e vinculada à publicação.');
+      } else if (tipoAtividade === 'modelo') {
+        if (!modeloId) {
+          setErroLocal('Selecione um modelo de ato.');
+          setSalvando(false);
+          return;
+        }
+        const r = await aplicarModeloAto(Number(modeloId), {
+          intimacao_id: detalhe.intimacao.id,
+          processo_id: detalhe.intimacao.processo_id || undefined,
+          data_base: inicio || undefined,
+          responsavel_id: responsavel ? Number(responsavel) : undefined,
+        });
+        await aoCriar(`Modelo aplicado: ${r.tarefas.length} tarefa(s) criada(s).`);
       } else {
         if (!tituloComp.trim() || !inicioComp) {
           setErroLocal('Informe título, data e horário do compromisso.');
@@ -806,9 +831,35 @@ function ModalNovaAtividade({
           className={`flex-1 rounded-full py-1.5 cursor-pointer ${tipoAtividade === 'compromisso' ? 'bg-[#1c2026] text-white' : 'text-neutral-600'}`}>
           Audiência / Compromisso
         </button>
+        <button type="button" onClick={() => setTipoAtividade('modelo')}
+          className={`flex-1 rounded-full py-1.5 cursor-pointer ${tipoAtividade === 'modelo' ? 'bg-[#1c2026] text-white' : 'text-neutral-600'}`}>
+          Modelo de ato
+        </button>
       </div>
 
       <form onSubmit={enviar} className="space-y-3">
+        {tipoAtividade === 'modelo' && (
+          <div className="space-y-2.5">
+            <div>
+              <label className={rotuloCls}>Modelo de tarefas por ato</label>
+              <select value={modeloId} onChange={(e) => setModeloId(e.target.value)} className={campoCls}>
+                {modelos.map((m) => (
+                  <option key={m.id} value={m.id}>{m.nome} ({m.itens.length} tarefas)</option>
+                ))}
+              </select>
+            </div>
+            {modelos.find((m) => String(m.id) === modeloId) && (
+              <div className="rounded-xl bg-[#f8f7f4] p-3 text-xs space-y-1">
+                <div className="font-medium text-[#1c2026]">Tarefas que serão geradas (com trava anti-duplicação):</div>
+                {modelos.find((m) => String(m.id) === modeloId)!.itens.map((it, idx) => (
+                  <div key={idx} className="text-neutral-600">
+                    • {it.titulo} (+{it.dias_relativos}d · {it.prioridade})
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {tipoAtividade === 'prazo' && (
           <>
             <div>

@@ -16,8 +16,10 @@ import {
   ShieldCheck,
   Sparkles,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
+import { ControladoriaEquipeModal } from '../components/ControladoriaEquipeModal';
 import {
   cargoEspecial,
   clientesApi,
@@ -115,6 +117,7 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
 
   // Modal de criação
   const [modalNovo, setModalNovo] = useState(false);
+  const [modalEquipe, setModalEquipe] = useState(false);
   const [descricao, setDescricao] = useState('');
   const [processoId, setProcessoId] = useState('');
   const [clienteId, setClienteId] = useState('');
@@ -591,17 +594,27 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
               </div>
 
               {sessao.permissoes.advogado && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErroModal(null);
-                    setModalNovo(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#1c2026] hover:bg-black text-white px-3.5 py-2 text-xs font-medium transition cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Novo prazo
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setModalEquipe(true)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-black/15 bg-white hover:bg-neutral-50 text-[#1c2026] px-3.5 py-2 text-xs font-medium transition cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    Carga e ausências
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErroModal(null);
+                      setModalNovo(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#1c2026] hover:bg-black text-white px-3.5 py-2 text-xs font-medium transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Novo prazo
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -1294,6 +1307,12 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
           </div>
         </div>
       )}
+      <ControladoriaEquipeModal
+        aberto={modalEquipe}
+        ehDono={sessao.usuario.papel === 'dono'}
+        aoFechar={() => setModalEquipe(false)}
+        aoAtualizar={() => { void carregar(); onAtualizarResumo?.(); }}
+      />
     </div>
   );
 }

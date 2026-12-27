@@ -5,13 +5,18 @@ import { LIMITES_PADRAO } from './urgencia.js';
 import { dataValida } from './datas.js';
 import { ufValida, fusoDaUF, fusoValido } from './fusos.js';
 
+const MODOS_VALIDOS = new Set(['escritorio', 'individual']);
+const FAIXAS_PARADO = new Set([30, 60, 90, 180]);
+
 // uf: estado do escritório (opcional). fuso: o escolhido; sem ele, o da UF; sem UF, o do servidor (APP_TIMEZONE).
 export async function lerAjustes() {
   const r = await linha('SELECT dados FROM ajustes');
   const d = r?.dados || {};
   const uf = ufValida(d.uf) ? d.uf : null;
   const fuso = fusoValido(d.fuso) ? d.fuso : (uf ? fusoDaUF(uf) : FUSO);
-  return { limites: { ...LIMITES_PADRAO, ...(d.limites || {}) }, feriados: Array.isArray(d.feriados) ? d.feriados : [], uf, fuso };
+  const modo_operacao = MODOS_VALIDOS.has(d.modo_operacao) ? d.modo_operacao : 'escritorio';
+  const dias_sem_movimentacao = FAIXAS_PARADO.has(Number(d.dias_sem_movimentacao)) ? Number(d.dias_sem_movimentacao) : 90;
+  return { limites: { ...LIMITES_PADRAO, ...(d.limites || {}) }, feriados: Array.isArray(d.feriados) ? d.feriados : [], uf, fuso, modo_operacao, dias_sem_movimentacao };
 }
 
 export async function rotasAjustes(req, caminho, corpo, u) {
@@ -44,9 +49,20 @@ export async function rotasAjustes(req, caminho, corpo, u) {
       if (corpo.fuso !== null && !fusoValido(corpo.fuso)) falha(400, 'fuso precisa ser um nome válido, como America/Rio_Branco.');
       fusoEscolhido = corpo.fuso;
     }
+    let modo_operacao = atual.modo_operacao;
+    if (corpo.modo_operacao !== undefined) {
+      if (!MODOS_VALIDOS.has(corpo.modo_operacao)) falha(400, 'modo_operacao precisa ser escritorio ou individual.');
+      modo_operacao = corpo.modo_operacao;
+    }
+    let dias_sem_movimentacao = atual.dias_sem_movimentacao;
+    if (corpo.dias_sem_movimentacao !== undefined) {
+      const n = Number(corpo.dias_sem_movimentacao);
+      if (!FAIXAS_PARADO.has(n)) falha(400, 'dias_sem_movimentacao precisa ser 30, 60, 90 ou 180.');
+      dias_sem_movimentacao = n;
+    }
     await query(`INSERT INTO ajustes (dados) VALUES ($1)
       ON CONFLICT (conta_id) DO UPDATE SET dados = EXCLUDED.dados, atualizado_em = LOCALTIMESTAMP(0)`,
-    [JSON.stringify({ limites, feriados, uf, fuso: fusoEscolhido })]);
+    [JSON.stringify({ limites, feriados, uf, fuso: fusoEscolhido, modo_operacao, dias_sem_movimentacao })]);
     return [200, await lerAjustes()];
   }
   return null;
