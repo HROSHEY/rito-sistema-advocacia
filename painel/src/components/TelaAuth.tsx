@@ -82,7 +82,6 @@ function Entrar({ onAutenticado }: Props) {
           {carregando ? 'Entrando…' : 'Entrar'}
           {!carregando && <ArrowRight className="w-4 h-4" />}
         </button>
-        <p className="k-auth-nota">Não tem acesso? Peça ao responsável do escritório para adicionar você em Equipe.</p>
       </form>
     </div>
   );
