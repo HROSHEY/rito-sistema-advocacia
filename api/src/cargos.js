@@ -139,7 +139,7 @@ const REGRAS = [
   [/^\/api\/(compromissos|tarefas)(\/|$)/, 'agenda'],
   [/^\/api\/(clientes|leads|casos|documentos-pendentes)(\/|$)/, 'clientes'],
   [/^\/api\/(documentos|acervo)(\/|$)/, 'documentos'],
-  [/^\/api\/(processos|prazos|movimentacoes|compartilhamentos|tribunais|consultas|monitoramento|coletor|mni)(\/|$)/, 'processos'],
+  [/^\/api\/(processos|prazos|movimentacoes|compartilhamentos|tribunais|consultas|monitoramento|coletor|mni|contingencias|acordos)(\/|$)/, 'processos'],
   [/^\/api\/(intimacoes|oabs)(\/|$)/, 'intimacoes'],
   [/^\/api\/(pecas|peticoes|legislacao)(\/|$)/, 'pecas'],
   [/^\/api\/(honorarios|despesas|faturas|apontamentos|financeiro|faturamento|tabelas-honorarios|tipos-despesa|tipos-atividade|categorias-profissionais)(\/|$)/, 'financeiro'],
@@ -151,11 +151,12 @@ const REGRAS = [
 ];
 // POST que só lê (perguntar aos autos, consultar a lei) e POST que é edição (puxar/soltar conversa, concluir)
 const POST_DE_LEITURA = [/^\/api\/whatsapp\/assistente\/simular$/, /^\/api\/processos\/\d+\/(perguntar|autos\/perguntar|sincronizar)$/, /^\/api\/legislacao\//, /^\/api\/consultas$/];
-const POST_DE_EDICAO = [/^\/api\/whatsapp\/inbox\/\d+\/(puxar|soltar)$/, /\/concluir$/, /\/reabrir$/, /\/(ler|lida|tratar|reabrir-tratamento|vista|vistas|cumprir|adiar|conferir|etapa|protocolar|dispensar)$/, /^\/api\/prazos\/\d+$/];
+const POST_DE_EDICAO = [/^\/api\/whatsapp\/inbox\/\d+\/(puxar|soltar)$/, /\/concluir$/, /\/reabrir$/, /\/(ler|lida|tratar|reabrir-tratamento|vista|vistas|cumprir|adiar|conferir|etapa|protocolar|dispensar|aprovar|pagar)$/, /^\/api\/prazos\/\d+$/];
 const DELETE_DA_PROPRIA_AUTORIA = [/^\/api\/chat\/mensagens\/\d+$/];
 // rotas que exigem uma ação especial além do módulo
 const ESPECIAL_DA_ROTA = [
   [/^\/api\/clientes\/\d+\/exportar$/, 'exportar'],
+  [/^\/api\/relatorios\/externos\/exportar$/, 'exportar'],
   [/^\/api\/whatsapp\/numeros(\/|$)/, 'conectar_whatsapp', ['POST', 'PATCH', 'PUT', 'DELETE']],
   [/^\/api\/prazos\/\d+\/(adiar|perdido|dispensar)$/, 'alterar_data_fatal', ['POST']],
 ];

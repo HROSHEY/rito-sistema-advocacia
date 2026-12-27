@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Briefcase, CalendarClock, Clock, Download, FileSpreadsheet, FileText, MailOpen, ShieldCheck, TrendingUp, UserPlus, Users, Wallet } from 'lucide-react';
 import { ErroApi, type SessaoRito } from '../lib/api';
 import { relatoriosApi, type Relatorios } from '../lib/api-relatorios';
+import { PainelAcordosView, PainelContingenciasView, RelatoriosExternosView } from '../components/RelatoriosFase4';
 import { hojeIso } from '../lib/format';
 import {
   baixarCsv, dataBr, GraficoHastes, Grupo, horasMin, Kpi, Legenda, Pagina, Pilula, Ranking, reais, rotuloMes, Tabela, Topo, Vazio,
@@ -25,6 +26,7 @@ const rotuloSemana = (iso: string) => {
 };
 
 export function PaginaRelatorios(_: { sessao: SessaoRito }) {
+  const [abaRel, setAbaRel] = useState<'gerenciais' | 'contingencias' | 'acordos' | 'externos'>('gerenciais');
   const [periodo, setPeriodo] = useState<Periodo>('6');
   const [responsavelId, setResponsavelId] = useState('');
   const [clienteId, setClienteId] = useState('');
@@ -69,29 +71,55 @@ export function PaginaRelatorios(_: { sessao: SessaoRito }) {
         titulo="Relatórios"
         sub="Indicadores gerenciais de prazos, publicações, equipe, carteira e financeiro."
         acoes={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="sl-segmento">
-              {(['3', '6', '12'] as Periodo[]).map((p) => (
-                <button key={p} type="button" data-ativo={periodo === p} onClick={() => setPeriodo(p)}>{p} meses</button>
-              ))}
+          abaRel === 'gerenciais' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="sl-segmento">
+                {(['3', '6', '12'] as Periodo[]).map((p) => (
+                  <button key={p} type="button" data-ativo={periodo === p} onClick={() => setPeriodo(p)}>{p} meses</button>
+                ))}
+              </div>
+              <a
+                href={relatoriosApi.exportarUrl('xlsx', filtrosExport)}
+                className="sl-btn-claro sl-btn-mini"
+                download
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Excel (.xlsx)
+              </a>
+              <a
+                href={relatoriosApi.exportarUrl('pdf', filtrosExport)}
+                className="sl-btn-escuro sl-btn-mini"
+                download
+              >
+                <FileText className="w-3.5 h-3.5" /> PDF
+              </a>
             </div>
-            <a
-              href={relatoriosApi.exportarUrl('xlsx', filtrosExport)}
-              className="sl-btn-claro sl-btn-mini"
-              download
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel (.xlsx)
-            </a>
-            <a
-              href={relatoriosApi.exportarUrl('pdf', filtrosExport)}
-              className="sl-btn-escuro sl-btn-mini"
-              download
-            >
-              <FileText className="w-3.5 h-3.5" /> PDF
-            </a>
-          </div>
+          ) : undefined
         }
       />
+
+      <div className="inline-flex flex-wrap rounded-full border border-black/[0.07] bg-white p-1 text-xs font-medium">
+        {([
+          ['gerenciais', 'Indicadores gerenciais'],
+          ['contingencias', 'Contingências (CPC 25)'],
+          ['acordos', 'Acordos'],
+          ['externos', 'Relatórios externos'],
+        ] as const).map(([id, rotulo]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setAbaRel(id)}
+            className={`rounded-full px-3.5 py-1.5 transition cursor-pointer ${abaRel === id ? 'bg-[#1c2026] text-white' : 'text-neutral-600 hover:text-[#1c2026]'}`}
+          >
+            {rotulo}
+          </button>
+        ))}
+      </div>
+
+      {abaRel === 'contingencias' && <PainelContingenciasView />}
+      {abaRel === 'acordos' && <PainelAcordosView />}
+      {abaRel === 'externos' && <RelatoriosExternosView />}
+
+      {abaRel === 'gerenciais' && <>
 
       {r?.filtros_opcoes && (
         <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-black/[0.06] bg-white px-4 py-3">
@@ -275,6 +303,7 @@ export function PaginaRelatorios(_: { sessao: SessaoRito }) {
           <Ranking itens={leads.map((l) => ({ nome: ORIGEM[l.origem] || l.origem, valor: l.total, nota: `${l.convertidos} convertidos` }))} />
         </Grupo>
       </div>
+      </>}
     </Pagina>
   );
 }

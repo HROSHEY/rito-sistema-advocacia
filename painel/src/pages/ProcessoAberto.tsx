@@ -29,6 +29,8 @@ import { analiseApi, type AnaliseProcesso, type EventoProcesso } from '../lib/ap
 import { casosApi, type Caso } from '../lib/api-faturamento';
 import { CerebroProcesso } from '../components/CerebroProcesso';
 import { SecaoOcorrencias } from '../components/SecaoOcorrencias';
+import { SecaoContingencia } from '../components/SecaoContingencia';
+import { SecaoAcordos } from '../components/SecaoAcordos';
 import { PerguntarAutos } from '../components/PerguntarAutos';
 import { Peticionar } from '../components/Peticionar';
 import { ModalEditarProcesso, SecaoCapa, SecaoClientes, SecaoEquipe, SecaoResumoCliente } from './ProcessoDetalhe';
@@ -76,7 +78,7 @@ export function ProcessoAberto({ id, sessao, clientes, onVoltar, onArquivado, on
   const [filtro, setFiltro] = useState<Filtro>('tudo');
   const [busca, setBusca] = useState('');
   const [limite, setLimite] = useState(POR_PAGINA);
-  const [aba, setAba] = useState<'capa' | 'clientes' | 'equipe' | 'ocorrencias'>('capa');
+  const [aba, setAba] = useState<'capa' | 'clientes' | 'equipe' | 'ocorrencias' | 'contingencia' | 'acordos'>('capa');
   const [modalEditar, setModalEditar] = useState(false);
   const [ocupado, setOcupado] = useState<string | null>(null);
   const antes = useRef<{ andamentos: number; publicacoes: number } | null>(null);
@@ -351,11 +353,13 @@ export function ProcessoAberto({ id, sessao, clientes, onVoltar, onArquivado, on
 
           <section className="card-superficie space-y-4 rounded-[26px] p-5">
           <div className="inline-flex flex-wrap rounded-full border border-black/[0.07] bg-[#faf9f7] p-1 text-xs font-medium">
-            {([['capa', 'Capa e partes', juridico], ['clientes', 'Clientes', true], ['equipe', 'Equipe', juridico], ['ocorrencias', 'Ocorrências', juridico]] as const).filter(([, , v]) => v).map(([v, r]) => (
+            {([['capa', 'Capa e partes', juridico], ['clientes', 'Clientes', true], ['equipe', 'Equipe', juridico], ['ocorrencias', 'Ocorrências', juridico], ['contingencia', 'Contingência', juridico], ['acordos', 'Acordos', juridico]] as const).filter(([, , v]) => v).map(([v, r]) => (
               <button key={v} type="button" onClick={() => setAba(v)} className={`rounded-full px-3 py-1.5 transition cursor-pointer ${aba === v ? 'bg-[#1c2026] text-white' : 'text-neutral-600 hover:text-[#1c2026]'}`}>{r}</button>
             ))}
           </div>
           {aba === 'capa' && juridico && <SecaoCapa processoId={id} />}
+          {aba === 'contingencia' && juridico && <SecaoContingencia processoId={id} podeEditar={advogado} />}
+          {aba === 'acordos' && juridico && <SecaoAcordos processoId={id} podeEditar={advogado} onAlterado={() => void carregar()} />}
           {aba === 'ocorrencias' && juridico && (
             <SecaoOcorrencias
               processoId={id}
