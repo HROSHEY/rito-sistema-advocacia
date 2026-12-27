@@ -14,7 +14,13 @@ export interface Compromisso {
   titulo: string | null;
   cliente_id: number;
   processo_id: number | null;
+  intimacao_id?: number | null;
   responsavel_id: number | null;
+  prioridade?: 'normal' | 'alta' | 'urgente';
+  intimacao_tipo_documento?: string | null;
+  intimacao_tipo_comunicacao?: string | null;
+  intimacao_tribunal?: string | null;
+  intimacao_data_publicacao?: string | null;
   /** ISO 8601 (UTC) */
   inicio: string;
   modalidade: ModalidadeCompromisso;
@@ -112,6 +118,14 @@ export interface Tarefa {
   responsavel_id: number | null;
   cliente_id: number | null;
   processo_id: number | null;
+  intimacao_id?: number | null;
+  prazo_interno?: string | null;
+  prioridade?: 'normal' | 'alta' | 'urgente';
+  observacoes?: string | null;
+  intimacao_tipo_documento?: string | null;
+  intimacao_tipo_comunicacao?: string | null;
+  intimacao_tribunal?: string | null;
+  intimacao_data_publicacao?: string | null;
   situacao: SituacaoTarefa;
   concluida_em: string | null;
   criado_por: number | null;

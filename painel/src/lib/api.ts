@@ -15,6 +15,7 @@ export interface SessaoRito {
     telefone?: string | null;
     /** data URL (PNG/JPEG/WebP, até 256 px) ou null */
     foto?: string | null;
+    totp_ativo?: boolean;
   };
   conta: {
     id: number;
@@ -291,17 +292,46 @@ export interface Prazo {
   id: number;
   processo_id: number | null;
   cliente_id: number | null;
+  intimacao_id?: number | null;
   descricao: string;
   inicio: string | null;
   dias: number | null;
   dias_uteis: boolean;
   vencimento: string;
-  situacao: 'aberto' | 'cumprido' | 'perdido';
+  prazo_interno?: string | null;
+  prioridade?: 'normal' | 'alta' | 'urgente';
+  observacoes?: string | null;
+  alertas_dias?: number[];
+  etapa?: 'cadastrado' | 'distribuido' | 'em_elaboracao' | 'aguardando_revisao' | 'aprovado' | 'protocolado' | 'cumprido';
+  situacao: 'aberto' | 'cumprido' | 'perdido' | 'dispensado' | 'cancelado';
   responsavel_id: number | null;
+  conferido_por?: number | null;
+  conferido_em?: string | null;
+  conferido_por_nome?: string | null;
+  protocolo_numero?: string | null;
+  protocolado_em?: string | null;
+  comprovante_nome?: string | null;
+  tem_comprovante?: boolean;
+  tipo_baixa?: string | null;
+  motivo_baixa?: string | null;
+  intimacao_tipo_documento?: string | null;
+  intimacao_tipo_comunicacao?: string | null;
+  intimacao_tribunal?: string | null;
+  intimacao_data_publicacao?: string | null;
   numero_cnj?: string | null;
   cliente_nome?: string | null;
   responsavel_nome?: string | null;
   cumprido_em?: string | null;
+}
+
+export interface ConferenciaPrazo {
+  id: number;
+  acao: 'conferido' | 'alterado' | 'rejeitado';
+  antes: Record<string, unknown> | null;
+  depois: Record<string, unknown> | null;
+  motivo: string | null;
+  criado_em: string;
+  usuario: string | null;
 }
 
 export interface HistoricoPrazo {
@@ -526,9 +556,9 @@ export const authApi = {
   eu: () => api<SessaoRito>('/api/eu'),
   /** instalação nova (sem escritório) mostra o passo a passo da primeira conta em vez do login */
   estado: () => api<{ primeira_conta: boolean; cadastro: boolean }>('/api/auth/estado'),
-  entrar: (email: string, senha: string) =>
+  entrar: (email: string, senha: string, codigo_2fa?: string) =>
     // a equipe escolhida é de quem estava logado neste navegador: outra pessoa (ou outro escritório) começa em "todas"
-    api<SessaoRito>('/api/auth/entrar', { method: 'POST', body: { email, senha } }).then((s) => { esquecerEquipe(); return s; }),
+    api<SessaoRito>('/api/auth/entrar', { method: 'POST', body: { email, senha, ...(codigo_2fa ? { codigo_2fa } : {}) } }).then((s) => { esquecerEquipe(); return s; }),
   cadastro: (dados: {
     escritorio: string;
     nome: string;
@@ -660,18 +690,20 @@ export const processosApi = {
 
 export const prazosApi = {
   listar: (
-    situacao: 'aberto' | 'cumprido' | 'perdido' | 'todos' = 'todos',
+    situacao: 'aberto' | 'cumprido' | 'perdido' | 'dispensado' | 'cancelado' | 'todos' = 'todos',
     clienteId?: number,
-    opcoes: { porEquipe?: boolean } = {},
+    opcoes: { porEquipe?: boolean; conferencia?: 'pendente' | 'conferido' } = {},
   ) => {
     const q = new URLSearchParams({ situacao });
     if (clienteId !== undefined) q.set('cliente', String(clienteId));
+    if (opcoes.conferencia) q.set('conferencia', opcoes.conferencia);
     return api<{ prazos: Prazo[] }>(`/api/prazos?${q.toString()}`, { porEquipe: opcoes.porEquipe });
   },
-  calcular: (dados: { inicio: string; dias: number; dias_uteis: boolean }) =>
+  calcular: (dados: { inicio: string; dias: number; dias_uteis: boolean; tribunal?: string; processo_id?: number }) =>
     api<{
       vencimento: string;
       nao_contados: Array<{ data: string; motivo: string }>;
+      avisos?: string[];
       observacao: string;
     }>('/api/prazos/calcular', { method: 'POST', body: dados }),
   criar: (dados: {
@@ -682,7 +714,14 @@ export const prazosApi = {
     inicio?: string;
     dias?: number;
     dias_uteis?: boolean;
+    prazo_interno?: string;
+    prioridade?: 'normal' | 'alta' | 'urgente';
+    observacoes?: string;
+    alertas_dias?: number[];
+    responsavel_id?: number;
   }) => api<{ prazo: Prazo }>('/api/prazos', { method: 'POST', body: dados }),
+  atualizar: (id: number, dados: Record<string, unknown>) =>
+    api<{ prazo: Prazo }>(`/api/prazos/${id}`, { method: 'PATCH', body: dados }),
   cumprir: (id: number) =>
     api<{ id: number; situacao: string }>(`/api/prazos/${id}/cumprir`, { method: 'POST', body: {} }),
   reabrir: (id: number) =>
@@ -691,6 +730,27 @@ export const prazosApi = {
     api<{ prazo: Prazo }>(`/api/prazos/${id}/adiar`, {
       method: 'POST',
       body: { vencimento, motivo },
+    }),
+  conferir: (id: number, acao: 'conferido' | 'rejeitado' = 'conferido', motivo?: string) =>
+    api<{ prazo: Prazo; acao: string }>(`/api/prazos/${id}/conferir`, {
+      method: 'POST',
+      body: { acao, ...(motivo ? { motivo } : {}) },
+    }),
+  conferencias: (id: number) => api<{ conferencias: ConferenciaPrazo[] }>(`/api/prazos/${id}/conferencias`),
+  mudarEtapa: (id: number, etapa: NonNullable<Prazo['etapa']>) =>
+    api<{ prazo: Prazo }>(`/api/prazos/${id}/etapa`, { method: 'POST', body: { etapa } }),
+  protocolar: (id: number, dados: {
+    protocolo_numero?: string;
+    comprovante_base64?: string;
+    comprovante_nome?: string;
+    comprovante_mime?: string;
+    concluir?: boolean;
+  }) => api<{ prazo: Prazo; saiu_do_radar: boolean }>(`/api/prazos/${id}/protocolar`, { method: 'POST', body: dados }),
+  urlComprovante: (id: number) => `/api/prazos/${id}/comprovante`,
+  dispensar: (id: number, tipo_baixa: 'dispensa' | 'cancelado' | 'perda_objeto' | 'outro', motivo: string) =>
+    api<{ prazo: Prazo; saiu_do_radar: boolean }>(`/api/prazos/${id}/dispensar`, {
+      method: 'POST',
+      body: { tipo_baixa, motivo },
     }),
   historico: (id: number) => api<{ historico: HistoricoPrazo[] }>(`/api/prazos/${id}/historico`),
 };
@@ -787,11 +847,37 @@ export const intimacoesApi = {
   urlCertidao: (id: number) => `/api/intimacoes/${id}/certidao`,
 };
 
+export interface AuditoriaDiaria {
+  data_referencia: string;
+  gerado_em: string;
+  total_inconsistencias: number;
+  resumo: {
+    sem_responsavel: number;
+    sem_conferencia: number;
+    interno_maior_fatal: number;
+    fatais_sem_peca: number;
+    vencidos_sem_comprovante: number;
+    intimacoes_nao_tratadas: number;
+    republicacoes_pendentes: number;
+    falhas_captura: number;
+    lembretes_hoje: number;
+  };
+  listas: Record<string, Array<Record<string, unknown>>>;
+}
+
 export const auditoriaApi = {
   listar: (entidade = '') =>
     api<{ registros: RegistroAuditoria[] }>(
       `/api/auditoria${entidade ? `?entidade=${encodeURIComponent(entidade)}` : ''}`,
     ),
+  diaria: () => api<AuditoriaDiaria>('/api/auditoria/diaria'),
+};
+
+export const eu2faApi = {
+  estado: () => api<{ ativo: boolean; ativado_em: string | null }>('/api/eu/2fa'),
+  iniciar: () => api<{ segredo: string; otpauth_uri: string }>('/api/eu/2fa/iniciar', { method: 'POST', body: {} }),
+  confirmar: (codigo: string) => api<{ ok: boolean; ativo: boolean }>('/api/eu/2fa/confirmar', { method: 'POST', body: { codigo } }),
+  desativar: (senha: string) => api<{ ok: boolean; ativo: boolean }>('/api/eu/2fa/desativar', { method: 'POST', body: { senha } }),
 };
 
 export const lgpdApi = {

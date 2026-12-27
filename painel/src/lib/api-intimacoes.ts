@@ -22,6 +22,9 @@ export interface IntimacaoResumo {
   link: string | null;
   resumo: string;
   tem_prazo: boolean;
+  tem_atividades?: boolean;
+  tratada_em?: string | null;
+  tratamento_tipo?: 'ciencia_simples' | 'atividades' | null;
   /** preenchido quando é uma cópia (só aparece com `?copias=1`) */
   principal_id: number | null;
   copias: number;
@@ -51,6 +54,8 @@ export interface IntimacaoCompleta {
   advogados: Array<{ nome?: string; numero_oab?: string; uf_oab?: string }> | null;
   cancelada: boolean;
   lida_em: string | null;
+  tratada_em?: string | null;
+  tratamento_tipo?: 'ciencia_simples' | 'atividades' | null;
   principal_id?: number | null;
   criado_em: string;
 }
@@ -62,17 +67,51 @@ export interface PrazoSugerido {
   base?: string;
   /** data de publicação (AAAA-MM-DD): o prazo começa no 1º dia útil seguinte */
   inicio: string | null;
+  vencimento_previa?: string | null;
+  tribunal?: string | null;
+  republicada?: boolean;
+  aviso?: string;
 }
 
 export interface DetalheIntimacao {
   intimacao: IntimacaoCompleta;
-  prazos: Array<{ id: number; descricao: string; vencimento: string; situacao: string }>;
-  /** null quando a intimação já tem prazo */
+  cliente_sugerido?: { id: number; nome: string } | null;
+  prazos: Array<{
+    id: number;
+    descricao: string;
+    vencimento: string;
+    prazo_interno?: string | null;
+    prioridade?: 'normal' | 'alta' | 'urgente';
+    situacao: string;
+    etapa?: string;
+    conferido_em?: string | null;
+    responsavel_nome?: string | null;
+  }>;
+  tarefas: Array<{
+    id: number;
+    titulo: string;
+    vencimento: string | null;
+    prioridade?: 'normal' | 'alta' | 'urgente';
+    situacao: string;
+    responsavel_nome?: string | null;
+  }>;
+  compromissos: Array<{
+    id: number;
+    tipo: string;
+    titulo: string | null;
+    inicio: string;
+    modalidade: string;
+    local: string | null;
+    situacao: string;
+    prioridade?: 'normal' | 'alta' | 'urgente';
+    responsavel_nome?: string | null;
+  }>;
   prazo_sugerido: PrazoSugerido | null;
 }
 
 export interface FiltrosIntimacoes {
   novas?: boolean;
+  tratamento?: 'nao_tratadas' | 'tratadas' | 'ciencia_simples' | 'todas';
   processo?: number;
   oab?: number;
   sem_processo?: boolean;
@@ -99,6 +138,10 @@ export const intimacoesApi = {
   detalhe: (id: number) => api<DetalheIntimacao>(`/api/intimacoes/${id}`),
   marcarLida: (id: number) =>
     api<{ id: number; saiu_do_radar: boolean }>(`/api/intimacoes/${id}/lida`, { method: 'POST', body: {} }),
+  tratar: (id: number, tipo: 'ciencia_simples' | 'atividades' = 'ciencia_simples') =>
+    api<{ id: number; tratamento_tipo: string; saiu_do_radar: boolean }>(`/api/intimacoes/${id}/tratar`, { method: 'POST', body: { tipo } }),
+  reabrirTratamento: (id: number, motivo?: string) =>
+    api<{ id: number; reaberta: boolean }>(`/api/intimacoes/${id}/reabrir-tratamento`, { method: 'POST', body: { motivo } }),
   /** sem `ids`: marca todas as não lidas */
   marcarLidas: (ids?: number[]) =>
     api<{ marcadas: number; saiu_do_radar: boolean }>('/api/intimacoes/lidas', {
@@ -108,12 +151,54 @@ export const intimacoesApi = {
   /** advogado. Tudo opcional: o servidor usa o prazo sugerido e a data de publicação. */
   criarPrazo: (
     id: number,
-    dados: { dias?: number; dias_uteis?: boolean; inicio?: string; descricao?: string; responsavel_id?: number } = {},
+    dados: {
+      dias?: number;
+      dias_uteis?: boolean;
+      inicio?: string;
+      vencimento?: string;
+      prazo_interno?: string;
+      prioridade?: 'normal' | 'alta' | 'urgente';
+      observacoes?: string;
+      alertas_dias?: number[];
+      cliente_id?: number;
+      descricao?: string;
+      responsavel_id?: number;
+    } = {},
   ) =>
     api<{ prazo: Prazo; base_sugerida?: string; observacao: string }>(`/api/intimacoes/${id}/prazo`, {
       method: 'POST',
       body: dados,
     }),
+  criarTarefa: (
+    id: number,
+    dados: {
+      titulo: string;
+      descricao?: string;
+      vencimento?: string;
+      prazo_interno?: string;
+      prioridade?: 'normal' | 'alta' | 'urgente';
+      observacoes?: string;
+      alertas_dias?: number[];
+      cliente_id?: number;
+      responsavel_id?: number;
+    },
+  ) => api<{ tarefa: Record<string, unknown> }>(`/api/intimacoes/${id}/tarefa`, { method: 'POST', body: dados }),
+  criarCompromisso: (
+    id: number,
+    dados: {
+      tipo: 'audiencia' | 'pericia' | 'atendimento' | 'outro';
+      titulo: string;
+      inicio: string;
+      modalidade?: 'presencial' | 'online' | 'telefone';
+      local?: string;
+      observacoes?: string;
+      instrucoes?: string;
+      prioridade?: 'normal' | 'alta' | 'urgente';
+      alertas_dias?: number[];
+      cliente_id?: number;
+      responsavel_id?: number;
+    },
+  ) => api<{ compromisso: Record<string, unknown> }>(`/api/intimacoes/${id}/compromisso`, { method: 'POST', body: dados }),
   /** advogado. Intimação de processo que o escritório ainda não tinha: cadastra e passa a monitorar. */
   cadastrarProcesso: (
     id: number,

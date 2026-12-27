@@ -22,6 +22,7 @@ import {
   clientesApi,
   equipeApi,
   ErroApi,
+  prazosApi,
   processosApi,
   type Cliente,
   type MembroEquipe,
@@ -158,7 +159,7 @@ function AbaIntimacoes({
 }) {
   const [lista, setLista] = useState<IntimacaoResumo[]>([]);
   const [carregando, setCarregando] = useState(true);
-  const [soNovas, setSoNovas] = useState(true);
+  const [filtroTratamento, setFiltroTratamento] = useState<'nao_tratadas' | 'tratadas' | 'ciencia_simples' | 'todas'>('nao_tratadas');
   const [buscaLocal, setBuscaLocal] = useState('');
   const [semProcesso, setSemProcesso] = useState(false);
   const [copias, setCopias] = useState(false);
@@ -182,7 +183,7 @@ function AbaIntimacoes({
     setCarregando(true);
     try {
       const r = await intimacoesApi.listar({
-        novas: soNovas,
+        tratamento: filtroTratamento,
         sem_processo: semProcesso,
         copias,
         processo: processoId ? Number(processoId) : undefined,
@@ -200,7 +201,7 @@ function AbaIntimacoes({
   useEffect(() => {
     void carregar();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [soNovas, semProcesso, copias, processoId, oabId, desde]);
+  }, [filtroTratamento, semProcesso, copias, processoId, oabId, desde]);
 
   useEffect(() => {
     processosApi.listar().then((r) => setProcessos(r.processos)).catch(() => setProcessos([]));
@@ -227,12 +228,28 @@ function AbaIntimacoes({
   async function marcarLida(id: number) {
     setOcupado(true);
     try {
-      await intimacoesApi.marcarLida(id);
-      setAviso('Intimação marcada como lida (saiu do Radar).');
+      await intimacoesApi.tratar(id, 'ciencia_simples');
+      setAviso('Publicação marcada como tratada (ciência simples).');
       await carregar();
       if (selecionada === id) await abrir(id);
     } catch (e) {
-      setErro(mensagemDe(e, 'Erro ao marcar como lida.'));
+      setErro(mensagemDe(e, 'Erro ao marcar como tratada.'));
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function reabrirTratamento(id: number) {
+    const motivo = window.prompt('Motivo para reabrir o tratamento desta publicação:', 'Complementar providências');
+    if (motivo === null) return;
+    setOcupado(true);
+    try {
+      await intimacoesApi.reabrirTratamento(id, motivo.trim() || undefined);
+      setAviso('Tratamento reaberto e registrado na auditoria.');
+      await carregar();
+      if (selecionada === id) await abrir(id);
+    } catch (e) {
+      setErro(mensagemDe(e, 'Erro ao reabrir tratamento.'));
     } finally {
       setOcupado(false);
     }
@@ -276,7 +293,10 @@ function AbaIntimacoes({
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="k-chips">
-            <button type="button" className="k-chip" data-ativo={soNovas} aria-pressed={soNovas} onClick={() => setSoNovas((v) => !v)}>Só novas</button>
+            <button type="button" className="k-chip" data-ativo={filtroTratamento === 'nao_tratadas'} onClick={() => setFiltroTratamento('nao_tratadas')}>Não tratadas</button>
+            <button type="button" className="k-chip" data-ativo={filtroTratamento === 'tratadas'} onClick={() => setFiltroTratamento('tratadas')}>Tratadas</button>
+            <button type="button" className="k-chip" data-ativo={filtroTratamento === 'ciencia_simples'} onClick={() => setFiltroTratamento('ciencia_simples')}>Ciência simples</button>
+            <button type="button" className="k-chip" data-ativo={filtroTratamento === 'todas'} onClick={() => setFiltroTratamento('todas')}>Todas</button>
             <button type="button" className="k-chip" data-ativo={semProcesso} aria-pressed={semProcesso}
               onClick={() => { const v = !semProcesso; setSemProcesso(v); if (v) setProcessoId(''); }}>Sem processo cadastrado</button>
             <button type="button" className="k-chip" data-ativo={copias} aria-pressed={copias} onClick={() => setCopias((v) => !v)}
@@ -313,7 +333,7 @@ function AbaIntimacoes({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <section className="lg:col-span-5 rounded-[22px] bg-[var(--sl-interno)] p-3">
           <h2 className="text-[13px] font-medium k-suave px-3 pt-1 pb-2">
-            {soNovas ? 'Novas' : 'Intimações'} ({filtrada.length}
+            {filtroTratamento === 'nao_tratadas' ? 'Não tratadas' : 'Publicações'} ({filtrada.length}
             {filtrada.length !== lista.length ? ` de ${lista.length}` : ''})
           </h2>
           {carregando && lista.length === 0 ? (
@@ -323,7 +343,7 @@ function AbaIntimacoes({
           ) : filtrada.length === 0 ? (
             <Vazio
               icone={<Bell className="w-8 h-8" />}
-              titulo={soNovas ? 'Nenhuma intimação nova' : 'Nenhuma intimação encontrada'}
+              titulo={filtroTratamento === 'nao_tratadas' ? 'Nenhuma publicação pendente' : 'Nenhuma publicação encontrada'}
               texto="Cadastre a OAB da equipe na aba “OABs monitoradas” para receber as publicações do DJEN."
             />
           ) : (
@@ -387,6 +407,7 @@ function AbaIntimacoes({
               podeAdvogar={podeAdvogar}
               ocupado={ocupado}
               aoMarcarLida={() => void marcarLida(detalhe.intimacao.id)}
+              aoReabrir={() => void reabrirTratamento(detalhe.intimacao.id)}
               aoCriarPrazo={() => setModalPrazo(true)}
               aoCadastrar={() => setModalCadastro(true)}
             />
@@ -395,9 +416,10 @@ function AbaIntimacoes({
       </div>
 
       {modalPrazo && detalhe && (
-        <ModalPrazo
+        <ModalNovaAtividade
           detalhe={detalhe}
           equipe={equipe}
+          clientes={clientes}
           aoFechar={() => setModalPrazo(false)}
           aoCriar={async (msg) => {
             setModalPrazo(false);
@@ -434,6 +456,7 @@ function DetalheView({
   podeAdvogar,
   ocupado,
   aoMarcarLida,
+  aoReabrir,
   aoCriarPrazo,
   aoCadastrar,
 }: {
@@ -442,6 +465,7 @@ function DetalheView({
   podeAdvogar: boolean;
   ocupado: boolean;
   aoMarcarLida: () => void;
+  aoReabrir: () => void;
   aoCriarPrazo: () => void;
   aoCadastrar: () => void;
 }) {
@@ -449,6 +473,8 @@ function DetalheView({
   const link = linkSeguro(i.link);
   const destinatarios = Array.isArray(i.destinatarios) ? i.destinatarios : [];
   const advogados = Array.isArray(i.advogados) ? i.advogados : [];
+  const tratada = !!(i.tratada_em || i.lida_em);
+  const totalAtividades = (d.prazos?.length || 0) + (d.tarefas?.length || 0) + (d.compromissos?.length || 0);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -463,13 +489,19 @@ function DetalheView({
           <div className="text-xs text-neutral-600 mt-0.5">
             {i.numero_cnj || i.numero_limpo}
             {i.nome_classe ? ` · ${i.nome_classe}` : ''}
+            {d.cliente_sugerido ? ` · Cliente: ${d.cliente_sugerido.nome}` : ''}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {!i.lida_em && (
+          {!tratada ? (
             <button type="button" onClick={aoMarcarLida} disabled={ocupado} className={botaoSecundario}>
               <BadgeCheck className="w-3.5 h-3.5" />
-              Marcar como lida
+              Ciência simples (tratada)
+            </button>
+          ) : (
+            <button type="button" onClick={aoReabrir} disabled={ocupado || !podeAdvogar} className={botaoSecundario}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              Reabrir tratamento
             </button>
           )}
           {!i.processo_id && (
@@ -484,18 +516,16 @@ function DetalheView({
               Cadastrar processo
             </button>
           )}
-          {d.prazo_sugerido && (
-            <button
-              type="button"
-              onClick={aoCriarPrazo}
-              disabled={!podeAdvogar}
-              title={podeAdvogar ? undefined : 'Criar prazo é ato de advogado.'}
-              className={botaoPrimario}
-            >
-              <CalendarClock className="w-3.5 h-3.5" />
-              Criar prazo
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={aoCriarPrazo}
+            disabled={!podeAdvogar}
+            title={podeAdvogar ? undefined : 'Criar atividade é ato de advogado.'}
+            className={botaoPrimario}
+          >
+            <CalendarClock className="w-3.5 h-3.5" />
+            Nova atividade
+          </button>
         </div>
       </div>
 
@@ -532,12 +562,40 @@ function DetalheView({
           </div>
         </div>
       )}
-      {d.prazos.length > 0 && (
-        <div className="rounded-2xl bg-[#dff2ea] border border-[#bde3d3] p-3.5 text-xs text-[#174f3d] space-y-1">
-          <div className="font-semibold">Prazos criados desta intimação</div>
+      {totalAtividades > 0 && (
+        <div className="rounded-2xl bg-[#dff2ea] border border-[#bde3d3] p-3.5 text-xs text-[#174f3d] space-y-1.5">
+          <div className="font-semibold">Atividades originadas desta publicação ({totalAtividades})</div>
           {d.prazos.map((z) => (
-            <div key={z.id}>
-              {z.descricao} · vence {formatarDataCurta(z.vencimento)} · {z.situacao}
+            <div key={`p-${z.id}`} className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>Prazo:</strong> {z.descricao} · fatal {formatarDataCurta(z.vencimento)}
+                {z.prazo_interno ? ` · interno ${formatarDataCurta(z.prazo_interno)}` : ''}
+                {z.responsavel_nome ? ` · ${z.responsavel_nome}` : ''}
+              </span>
+              <span className="font-medium">
+                {z.situacao} {z.conferido_em ? '· conferido' : '· aguardando conferência'}
+              </span>
+            </div>
+          ))}
+          {(d.tarefas || []).map((t) => (
+            <div key={`t-${t.id}`} className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>Tarefa:</strong> {t.titulo}
+                {t.vencimento ? ` · até ${formatarDataCurta(t.vencimento)}` : ''}
+                {t.responsavel_nome ? ` · ${t.responsavel_nome}` : ''}
+              </span>
+              <span className="font-medium">{t.situacao}</span>
+            </div>
+          ))}
+          {(d.compromissos || []).map((c) => (
+            <div key={`c-${c.id}`} className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>{c.tipo === 'audiencia' ? 'Audiência' : c.tipo === 'pericia' ? 'Perícia' : 'Compromisso'}:</strong>{' '}
+                {c.titulo || c.tipo} · {quando(c.inicio)}
+                {c.local ? ` · ${c.local}` : ''}
+                {c.responsavel_nome ? ` · ${c.responsavel_nome}` : ''}
+              </span>
+              <span className="font-medium">{c.situacao}</span>
             </div>
           ))}
         </div>
@@ -591,112 +649,325 @@ function DetalheView({
   );
 }
 
-function ModalPrazo({
+function ModalNovaAtividade({
   detalhe,
   equipe,
+  clientes,
   aoFechar,
   aoCriar,
   setErro,
 }: {
   detalhe: DetalheIntimacao;
   equipe: MembroEquipe[];
+  clientes: Cliente[];
   aoFechar: () => void;
   aoCriar: (msg: string) => Promise<void>;
   setErro: Avisar;
 }) {
   const sug = detalhe.prazo_sugerido;
+  const [tipoAtividade, setTipoAtividade] = useState<'prazo' | 'tarefa' | 'compromisso'>('prazo');
+  const [clienteId, setClienteId] = useState(detalhe.cliente_sugerido ? String(detalhe.cliente_sugerido.id) : '');
+  const [responsavel, setResponsavel] = useState('');
+  const [prioridade, setPrioridade] = useState<'normal' | 'alta' | 'urgente'>('normal');
+  const [observacoes, setObservacoes] = useState('');
+  const [alerta3, setAlerta3] = useState(true);
+  const [alerta1, setAlerta1] = useState(true);
+  const [alerta0, setAlerta0] = useState(true);
+
+  // Prazo
   const [descricao, setDescricao] = useState(sug?.descricao ?? '');
   const [dias, setDias] = useState(String(sug?.dias ?? 15));
   const [uteis, setUteis] = useState(sug?.dias_uteis ?? true);
   const [inicio, setInicio] = useState(sug?.inicio?.slice(0, 10) ?? detalhe.intimacao.data_publicacao?.slice(0, 10) ?? '');
-  const [responsavel, setResponsavel] = useState('');
+  const [vencimentoManual, setVencimentoManual] = useState(sug?.vencimento_previa?.slice(0, 10) ?? '');
+  const [prazoInterno, setPrazoInterno] = useState('');
+  const [avisoPrevia, setAvisoPrevia] = useState<string | null>(null);
+
+  // Tarefa
+  const [tituloTarefa, setTituloTarefa] = useState('');
+  const [vencTarefa, setVencTarefa] = useState('');
+
+  // Compromisso
+  const [tipoComp, setTipoComp] = useState<'audiencia' | 'pericia' | 'atendimento' | 'outro'>('audiencia');
+  const [tituloComp, setTituloComp] = useState('');
+  const [inicioComp, setInicioComp] = useState('');
+  const [modalidade, setModalidade] = useState<'presencial' | 'online' | 'telefone'>('presencial');
+  const [localComp, setLocalComp] = useState('');
+  const [instrucoesComp, setInstrucoesComp] = useState('');
+
   const [salvando, setSalvando] = useState(false);
   const [erroLocal, setErroLocal] = useState<string | null>(null);
 
+  async function recalcularPrevia() {
+    const n = Number(dias);
+    if (!inicio || !Number.isInteger(n) || n < 1 || n > 3650) return;
+    try {
+      const r = await prazosApi.calcular({
+        inicio,
+        dias: n,
+        dias_uteis: uteis,
+        tribunal: sug?.tribunal || detalhe.intimacao.sigla_tribunal?.toLowerCase() || undefined,
+        processo_id: detalhe.intimacao.processo_id || undefined,
+      });
+      setVencimentoManual(r.vencimento.slice(0, 10));
+      setAvisoPrevia(r.avisos?.length ? r.avisos.join(' ') : r.observacao);
+    } catch {
+      /* mantém valor manual */
+    }
+  }
+
   async function enviar(e: FormEvent) {
     e.preventDefault();
-    const n = Number(dias);
-    if (!Number.isInteger(n) || n < 1 || n > 3650) {
-      setErroLocal('Informe a quantidade de dias (1 a 3650).');
-      return;
-    }
+    const alertas_dias = [alerta3 ? 3 : null, alerta1 ? 1 : null, alerta0 ? 0 : null].filter((x): x is number => x !== null);
     setSalvando(true);
     setErroLocal(null);
     try {
-      const r = await intimacoesApi.criarPrazo(detalhe.intimacao.id, {
-        descricao: descricao.trim() || undefined,
-        dias: n,
-        dias_uteis: uteis,
-        inicio: inicio || undefined,
-        responsavel_id: responsavel ? Number(responsavel) : undefined,
-      });
-      await aoCriar(`Prazo criado: vence em ${formatarDataCurta(r.prazo.vencimento)}. ${r.observacao}`);
+      if (tipoAtividade === 'prazo') {
+        const n = Number(dias);
+        if (!Number.isInteger(n) || n < 1 || n > 3650) {
+          setErroLocal('Informe a quantidade de dias (1 a 3650).');
+          setSalvando(false);
+          return;
+        }
+        const r = await intimacoesApi.criarPrazo(detalhe.intimacao.id, {
+          descricao: descricao.trim() || undefined,
+          dias: n,
+          dias_uteis: uteis,
+          inicio: inicio || undefined,
+          vencimento: vencimentoManual || undefined,
+          prazo_interno: prazoInterno || undefined,
+          prioridade,
+          observacoes: observacoes.trim() || undefined,
+          alertas_dias,
+          cliente_id: clienteId ? Number(clienteId) : undefined,
+          responsavel_id: responsavel ? Number(responsavel) : undefined,
+        });
+        await aoCriar(`Prazo criado: data fatal ${formatarDataCurta(r.prazo.vencimento)}.`);
+      } else if (tipoAtividade === 'tarefa') {
+        if (!tituloTarefa.trim()) {
+          setErroLocal('Informe o título da tarefa.');
+          setSalvando(false);
+          return;
+        }
+        await intimacoesApi.criarTarefa(detalhe.intimacao.id, {
+          titulo: tituloTarefa.trim(),
+          vencimento: vencTarefa || undefined,
+          prazo_interno: prazoInterno || undefined,
+          prioridade,
+          observacoes: observacoes.trim() || undefined,
+          alertas_dias,
+          cliente_id: clienteId ? Number(clienteId) : undefined,
+          responsavel_id: responsavel ? Number(responsavel) : undefined,
+        });
+        await aoCriar('Tarefa interna criada e vinculada à publicação.');
+      } else {
+        if (!tituloComp.trim() || !inicioComp) {
+          setErroLocal('Informe título, data e horário do compromisso.');
+          setSalvando(false);
+          return;
+        }
+        await intimacoesApi.criarCompromisso(detalhe.intimacao.id, {
+          tipo: tipoComp,
+          titulo: tituloComp.trim(),
+          inicio: new Date(inicioComp).toISOString(),
+          modalidade,
+          local: localComp.trim() || undefined,
+          instrucoes: instrucoesComp.trim() || undefined,
+          observacoes: observacoes.trim() || undefined,
+          prioridade,
+          alertas_dias,
+          cliente_id: clienteId ? Number(clienteId) : undefined,
+          responsavel_id: responsavel ? Number(responsavel) : undefined,
+        });
+        await aoCriar('Compromisso agendado e vinculado à publicação.');
+      }
     } catch (err) {
-      const msg = mensagemDe(err, 'Erro ao criar o prazo.');
-      setErroLocal(msg);
+      setErroLocal(mensagemDe(err, 'Erro ao criar a atividade.'));
       setErro(null);
     } finally {
       setSalvando(false);
     }
   }
 
+  const internoUltrapassaFatal = tipoAtividade === 'prazo' && prazoInterno && vencimentoManual && prazoInterno > vencimentoManual;
+
   return (
-    <Modal titulo="Criar prazo da intimação" aoFechar={aoFechar}>
-      {sug && (
-        <p className="text-xs text-neutral-500">
-          Sugerido: {sug.dias} dias {sug.dias_uteis ? 'úteis' : 'corridos'}
-          {sug.base ? ` (${sug.base})` : ''}. Contado a partir da publicação; o 1º dia é o dia útil seguinte.
-        </p>
-      )}
-      <form onSubmit={enviar} className="space-y-3.5">
-        <div>
-          <label className={rotuloCls}>Descrição</label>
-          <input value={descricao} onChange={(e) => setDescricao(e.target.value)} maxLength={300} className={campoCls} />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+    <Modal titulo="Nova atividade da publicação" aoFechar={aoFechar}>
+      <div className="flex gap-1.5 rounded-full bg-[#f3f1ec] p-1 text-xs font-medium">
+        <button type="button" onClick={() => setTipoAtividade('prazo')}
+          className={`flex-1 rounded-full py-1.5 cursor-pointer ${tipoAtividade === 'prazo' ? 'bg-[#1c2026] text-white' : 'text-neutral-600'}`}>
+          Prazo processual
+        </button>
+        <button type="button" onClick={() => setTipoAtividade('tarefa')}
+          className={`flex-1 rounded-full py-1.5 cursor-pointer ${tipoAtividade === 'tarefa' ? 'bg-[#1c2026] text-white' : 'text-neutral-600'}`}>
+          Tarefa interna
+        </button>
+        <button type="button" onClick={() => setTipoAtividade('compromisso')}
+          className={`flex-1 rounded-full py-1.5 cursor-pointer ${tipoAtividade === 'compromisso' ? 'bg-[#1c2026] text-white' : 'text-neutral-600'}`}>
+          Audiência / Compromisso
+        </button>
+      </div>
+
+      <form onSubmit={enviar} className="space-y-3">
+        {tipoAtividade === 'prazo' && (
+          <>
+            <div>
+              <label className={rotuloCls}>Descrição</label>
+              <input value={descricao} onChange={(e) => setDescricao(e.target.value)} maxLength={300} className={campoCls} />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className={rotuloCls}>Dias</label>
+                <input type="number" min={1} max={3650} value={dias} onChange={(e) => setDias(e.target.value)} className={campoCls} />
+              </div>
+              <div>
+                <label className={rotuloCls}>Contagem</label>
+                <select value={uteis ? 'uteis' : 'corridos'} onChange={(e) => setUteis(e.target.value === 'uteis')} className={campoCls}>
+                  <option value="uteis">Dias úteis</option>
+                  <option value="corridos">Dias corridos</option>
+                </select>
+              </div>
+              <div>
+                <label className={rotuloCls}>Publicação (início)</label>
+                <input type="date" value={inicio} onChange={(e) => setInicio(e.target.value)} className={campoCls} />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-neutral-600">Data fatal (ajustável)</label>
+                  <button type="button" onClick={() => void recalcularPrevia()} className="text-[11px] font-semibold text-[#1f4e5f] hover:underline cursor-pointer">
+                    Calcular prévia
+                  </button>
+                </div>
+                <input type="date" value={vencimentoManual} onChange={(e) => setVencimentoManual(e.target.value)} className={campoCls} />
+              </div>
+              <div>
+                <label className={rotuloCls}>Prazo interno de segurança</label>
+                <input type="date" value={prazoInterno} onChange={(e) => setPrazoInterno(e.target.value)} className={campoCls} />
+              </div>
+            </div>
+            {internoUltrapassaFatal && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
+                Atenção: o prazo interno de segurança está posterior à data fatal.
+              </div>
+            )}
+            {avisoPrevia && <p className="text-[11px] text-neutral-500">{avisoPrevia}</p>}
+          </>
+        )}
+
+        {tipoAtividade === 'tarefa' && (
+          <>
+            <div>
+              <label className={rotuloCls}>Título da tarefa</label>
+              <input value={tituloTarefa} onChange={(e) => setTituloTarefa(e.target.value)} placeholder="Ex.: Comunicar cliente / Solicitar documentos" className={campoCls} />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className={rotuloCls}>Vencimento</label>
+                <input type="date" value={vencTarefa} onChange={(e) => setVencTarefa(e.target.value)} className={campoCls} />
+              </div>
+              <div>
+                <label className={rotuloCls}>Prazo interno</label>
+                <input type="date" value={prazoInterno} onChange={(e) => setPrazoInterno(e.target.value)} className={campoCls} />
+              </div>
+            </div>
+          </>
+        )}
+
+        {tipoAtividade === 'compromisso' && (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className={rotuloCls}>Tipo</label>
+                <select value={tipoComp} onChange={(e) => setTipoComp(e.target.value as typeof tipoComp)} className={campoCls}>
+                  <option value="audiencia">Audiência</option>
+                  <option value="pericia">Perícia</option>
+                  <option value="atendimento">Atendimento</option>
+                  <option value="outro">Outro compromisso</option>
+                </select>
+              </div>
+              <div>
+                <label className={rotuloCls}>Data e horário</label>
+                <input type="datetime-local" value={inicioComp} onChange={(e) => setInicioComp(e.target.value)} className={campoCls} />
+              </div>
+            </div>
+            <div>
+              <label className={rotuloCls}>Título</label>
+              <input value={tituloComp} onChange={(e) => setTituloComp(e.target.value)} placeholder="Ex.: Audiência de instrução" className={campoCls} />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className={rotuloCls}>Modalidade</label>
+                <select value={modalidade} onChange={(e) => setModalidade(e.target.value as typeof modalidade)} className={campoCls}>
+                  <option value="presencial">Presencial</option>
+                  <option value="online">On-line</option>
+                  <option value="telefone">Telefone</option>
+                </select>
+              </div>
+              <div>
+                <label className={rotuloCls}>Local ou link</label>
+                <input value={localComp} onChange={(e) => setLocalComp(e.target.value)} placeholder="Sala, endereço ou URL" className={campoCls} />
+              </div>
+            </div>
+            <div>
+              <label className={rotuloCls}>Lembrete / instruções ao cliente (opcional)</label>
+              <input value={instrucoesComp} onChange={(e) => setInstrucoesComp(e.target.value)} placeholder="Ex.: Levar documentos originais" className={campoCls} />
+            </div>
+          </>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div>
-            <label className={rotuloCls}>Dias</label>
-            <input type="number" min={1} max={3650} value={dias} onChange={(e) => setDias(e.target.value)} className={campoCls} />
-          </div>
-          <div>
-            <label className={rotuloCls}>Contagem</label>
-            <select value={uteis ? 'uteis' : 'corridos'} onChange={(e) => setUteis(e.target.value === 'uteis')} className={campoCls}>
-              <option value="uteis">Dias úteis</option>
-              <option value="corridos">Dias corridos</option>
+            <label className={rotuloCls}>Responsável</label>
+            <select value={responsavel} onChange={(e) => setResponsavel(e.target.value)} className={campoCls}>
+              <option value="">Padrão (processo / você)</option>
+              {equipe.filter((m) => m.papel !== 'secretaria').map((m) => (
+                <option key={m.id} value={m.id}>{m.nome}</option>
+              ))}
             </select>
           </div>
           <div>
-            <label className={rotuloCls}>Publicação (início)</label>
-            <input type="date" value={inicio} onChange={(e) => setInicio(e.target.value)} className={campoCls} />
+            <label className={rotuloCls}>Prioridade</label>
+            <select value={prioridade} onChange={(e) => setPrioridade(e.target.value as typeof prioridade)} className={campoCls}>
+              <option value="normal">Normal</option>
+              <option value="alta">Alta</option>
+              <option value="urgente">Urgente</option>
+            </select>
+          </div>
+          <div>
+            <label className={rotuloCls}>Cliente (automático)</label>
+            <select value={clienteId} onChange={(e) => setClienteId(e.target.value)} className={campoCls}>
+              <option value="">Sem cliente</option>
+              {clientes.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+            </select>
           </div>
         </div>
-        <div>
-          <label className={rotuloCls}>Responsável</label>
-          <select value={responsavel} onChange={(e) => setResponsavel(e.target.value)} className={campoCls}>
-            <option value="">Padrão (responsável pelo processo ou você)</option>
-            {equipe
-              .filter((m) => m.papel !== 'secretaria')
-              .map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.nome}
-                </option>
-              ))}
-          </select>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-600">
+          <span className="font-medium">Alertas:</span>
+          <label className="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={alerta3} onChange={(e) => setAlerta3(e.target.checked)} /> 3 dias antes</label>
+          <label className="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={alerta1} onChange={(e) => setAlerta1(e.target.checked)} /> 1 dia antes</label>
+          <label className="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={alerta0} onChange={(e) => setAlerta0(e.target.checked)} /> No dia</label>
         </div>
+
+        <div>
+          <label className={rotuloCls}>Observações (opcional)</label>
+          <textarea rows={2} value={observacoes} onChange={(e) => setObservacoes(e.target.value)} className={campoCls} />
+        </div>
+
         {erroLocal && (
           <div className="flex items-start gap-2 rounded-2xl bg-red-50 border border-red-200 p-3 text-xs text-red-800">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{erroLocal}</span>
           </div>
         )}
-        <p className="text-[11px] text-neutral-500">Vencimento estimado pelo calendário do Rito: confira no tribunal.</p>
+
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={aoFechar} className={botaoSecundario}>
-            Cancelar
-          </button>
+          <button type="button" onClick={aoFechar} className={botaoSecundario}>Cancelar</button>
           <button type="submit" disabled={salvando} className={botaoPrimario}>
             {salvando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CalendarClock className="w-3.5 h-3.5" />}
-            Criar prazo
+            Salvar atividade
           </button>
         </div>
       </form>

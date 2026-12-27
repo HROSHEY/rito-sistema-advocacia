@@ -27,6 +27,8 @@ export const CONTEXTO = {
   waProvedor: (contaId, provedor) => `wa:provedor:conta:${contaId}:${provedor}`,
   // token e App Secret do app da Meta (Instagram, Lead Ads, campanhas)
   meta: (contaId) => `meta:conta:${contaId}`,
+  // segredo TOTP (2FA) amarrado ao usuário e escritório
+  totp: (contaId, usuarioId) => `totp:usuario:${contaId}:${usuarioId}`,
 };
 const GERAL = 'geral'; // quem não passa contexto
 const aad = (contexto) => Buffer.from(`rito:${contexto ?? GERAL}`, 'utf8');

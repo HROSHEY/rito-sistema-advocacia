@@ -741,6 +741,18 @@ function AbaCompromissos({ sessao, buscaGlobal, clientes, processos, equipe }: P
                     </span>
                   </Linha>
                   <Linha rotulo="Cliente">{sel.cliente_nome ?? '—'}</Linha>
+                  {sel.intimacao_id && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => window.dispatchEvent(new CustomEvent('rito:ir', { detail: 'intimacoes' }))}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1f4e5f] hover:underline cursor-pointer"
+                      >
+                        Ver publicação original
+                        {sel.intimacao_tribunal ? ` (${sel.intimacao_tribunal})` : ''}
+                      </button>
+                    </div>
+                  )}
                   {numeroProcesso(sel) && (
                     <Linha rotulo="Processo">
                       <span className="font-mono text-[11px]">{numeroProcesso(sel)}</span>
@@ -1276,6 +1288,18 @@ function AbaTarefas({ sessao, buscaGlobal, clientes, processos, equipe }: PropsA
                       {[t.cliente_nome, t.numero_cnj, t.responsavel_nome ? `Resp.: ${t.responsavel_nome}` : 'Sem responsável']
                         .filter(Boolean)
                         .join(' · ')}
+                      {t.intimacao_id && (
+                        <>
+                          {' · '}
+                          <button
+                            type="button"
+                            onClick={() => window.dispatchEvent(new CustomEvent('rito:ir', { detail: 'intimacoes' }))}
+                            className="font-semibold text-[#1f4e5f] hover:underline cursor-pointer"
+                          >
+                            Ver publicação original
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>

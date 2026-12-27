@@ -28,7 +28,7 @@ import {
   Webhook as IconeWebhook,
   X,
 } from 'lucide-react';
-import { ErroApi, type SessaoRito } from '../lib/api';
+import { ErroApi, eu2faApi, type SessaoRito } from '../lib/api';
 import {
   ajustesApi,
   contaApi,
@@ -379,7 +379,97 @@ function AbaConta({ sessao, onSessao }: { sessao: SessaoRito; onSessao?: (s: Ses
           </div>
         </form>
       </Cartao>
+
+      <AutenticacaoDoisFatores />
     </div>
+  );
+}
+
+function AutenticacaoDoisFatores() {
+  const [ativo, setAtivo] = useState(false);
+  const [segredo, setSegredo] = useState<string | null>(null);
+  const [codigo, setCodigo] = useState('');
+  const [senha, setSenha] = useState('');
+  const [erro, setErro] = useState<string | null>(null);
+  const [ok, setOk] = useState<string | null>(null);
+
+  useEffect(() => {
+    eu2faApi.estado().then((r) => setAtivo(r.ativo)).catch(() => undefined);
+  }, []);
+
+  async function iniciar() {
+    setErro(null); setOk(null);
+    try {
+      const r = await eu2faApi.iniciar();
+      setSegredo(r.segredo);
+    } catch (err) {
+      setErro(mensagemDe(err, 'Erro ao iniciar 2FA.'));
+    }
+  }
+
+  async function confirmar(e: FormEvent) {
+    e.preventDefault();
+    setErro(null); setOk(null);
+    try {
+      await eu2faApi.confirmar(codigo);
+      setAtivo(true);
+      setSegredo(null);
+      setCodigo('');
+      setOk('Autenticação em dois fatores ativada.');
+    } catch (err) {
+      setErro(mensagemDe(err, 'Código inválido.'));
+    }
+  }
+
+  async function desativar(e: FormEvent) {
+    e.preventDefault();
+    setErro(null); setOk(null);
+    try {
+      await eu2faApi.desativar(senha);
+      setAtivo(false);
+      setSenha('');
+      setOk('Autenticação em dois fatores desativada.');
+    } catch (err) {
+      setErro(mensagemDe(err, 'Erro ao desativar 2FA.'));
+    }
+  }
+
+  return (
+    <Cartao titulo="Verificação em duas etapas (2FA)" descricao="Protege o acesso com um código de 6 dígitos no aplicativo autenticador.">
+      <CaixaErro texto={erro} />
+      <CaixaSucesso texto={ok} />
+      {ativo ? (
+        <form onSubmit={desativar} className="space-y-3">
+          <p className="text-xs text-emerald-800 font-medium">2FA está ativo nesta conta.</p>
+          <div>
+            <Rotulo>Senha atual para desativar</Rotulo>
+            <input type="password" required value={senha} onChange={(e) => setSenha(e.target.value)} className={CLASSE_INPUT} />
+          </div>
+          <div className="flex justify-end">
+            <button type="submit" className={CLASSE_SECUNDARIO}>Desativar 2FA</button>
+          </div>
+        </form>
+      ) : segredo ? (
+        <form onSubmit={confirmar} className="space-y-3">
+          <p className="text-xs text-neutral-600">
+            Adicione esta chave no seu aplicativo autenticador (Google Authenticator, Authy ou 1Password):
+          </p>
+          <div className="rounded-xl bg-[#faf9f7] border border-black/10 px-3 py-2 font-mono text-xs select-all">{segredo}</div>
+          <div>
+            <Rotulo>Código de 6 dígitos gerado pelo app</Rotulo>
+            <input type="text" inputMode="numeric" maxLength={6} required value={codigo} onChange={(e) => setCodigo(e.target.value)} className={CLASSE_INPUT} />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setSegredo(null)} className={CLASSE_SECUNDARIO}>Cancelar</button>
+            <button type="submit" className={CLASSE_PRIMARIO}>Ativar 2FA</button>
+          </div>
+        </form>
+      ) : (
+        <div className="flex justify-end">
+          <button type="button" onClick={() => void iniciar()} className={CLASSE_PRIMARIO}>Configurar 2FA</button>
+        </div>
+      )}
+    </Cartao>
   );
 }
 

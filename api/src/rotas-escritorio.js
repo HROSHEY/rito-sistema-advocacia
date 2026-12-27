@@ -184,10 +184,13 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
 
   if (caminho === '/api/prazos' && m === 'GET') {
     exigirJuridico(u);
-    const situacao = opcao(params.get('situacao'), ['aberto', 'cumprido', 'perdido', 'todos'], { campo: 'situação', padrao: 'aberto' });
+    const situacao = opcao(params.get('situacao'), ['aberto', 'cumprido', 'perdido', 'dispensado', 'cancelado', 'todos'], { campo: 'situação', padrao: 'aberto' });
     const vals = [];
     const f = [];
     if (situacao !== 'todos') { vals.push(situacao); f.push(`z.situacao = $${vals.length}`); }
+    const conf = params.get('conferencia');
+    if (conf === 'pendente') f.push('z.conferido_em IS NULL');
+    else if (conf === 'conferido') f.push('z.conferido_em IS NOT NULL');
     const proc = inteiro(params.get('processo'), { campo: 'processo' });
     if (proc) { vals.push(proc); f.push(`z.processo_id = $${vals.length}`); }
     const equipe = equipeDoPedido(req); // equipe escolhida no painel (X-Rito-Equipe)
@@ -204,9 +207,17 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     // por vencimento, 500 prazos antigos enchiam a lista e os desta semana sumiam do painel sem aviso.
     vals.push(hoje(new Date(), (await lerAjustes()).fuso));
     const iHoje = vals.length;
-    return [200, { prazos: await linhas(`SELECT z.*, p.numero_cnj, c.nome AS cliente_nome, r.nome AS responsavel_nome
+    return [200, { prazos: await linhas(`SELECT z.id, z.conta_id, z.processo_id, z.cliente_id, z.movimentacao_id, z.intimacao_id,
+        z.descricao, z.inicio, z.dias, z.dias_uteis, z.vencimento, z.prazo_interno, z.prioridade, z.observacoes, z.alertas_dias,
+        z.etapa, z.situacao, z.responsavel_id, z.conferido_por, z.conferido_em, z.protocolo_numero, z.protocolado_em,
+        z.protocolado_por, z.comprovante_nome, z.comprovante_mime, z.comprovante_bytes IS NOT NULL AS tem_comprovante,
+        z.tipo_baixa, z.motivo_baixa, z.cumprido_em, z.cumprido_por, z.criado_por, z.criado_em,
+        p.numero_cnj, c.nome AS cliente_nome, r.nome AS responsavel_nome, cf.nome AS conferido_por_nome,
+        i.tipo_documento AS intimacao_tipo_documento, i.tipo_comunicacao AS intimacao_tipo_comunicacao,
+        i.sigla_tribunal AS intimacao_tribunal, i.data_publicacao AS intimacao_data_publicacao
       FROM prazos z LEFT JOIN processos p ON p.id = z.processo_id LEFT JOIN clientes c ON c.id = z.cliente_id
-      LEFT JOIN usuarios r ON r.id = z.responsavel_id
+      LEFT JOIN usuarios r ON r.id = z.responsavel_id LEFT JOIN usuarios cf ON cf.id = z.conferido_por
+      LEFT JOIN intimacoes i ON i.id = z.intimacao_id
       ${f.length ? `WHERE ${f.join(' AND ')}` : ''}
       ORDER BY z.situacao = 'aberto' DESC, z.vencimento >= $${iHoje}::date - 7 DESC, z.vencimento LIMIT 500`, vals) }];
   }
@@ -228,14 +239,71 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
       const calendario = trib ? await calendarioDoTribunal(trib, anosDoPrazo(inicio, dias)) : null;
       vencimento = calcularVencimento(inicio, dias, { diasUteis: uteis, feriados: (await lerAjustes()).feriados, calendario });
     }
+    const prazoInterno = data(corpo.prazo_interno, { campo: 'prazo interno' });
+    const prioridade = opcao(corpo.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade', padrao: 'normal' });
+    const observacoes = texto(corpo.observacoes, { campo: 'observações', max: 2000 });
+    const alertas = Array.isArray(corpo.alertas_dias)
+      ? [...new Set(corpo.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))]
+      : [3, 1, 0];
     const responsavel = await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }) ?? u.id, u.conta_id);
-    const prazo = await linha(`INSERT INTO prazos (processo_id, cliente_id, descricao, inicio, dias, dias_uteis, vencimento, responsavel_id, criado_por)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`, [processoId, clienteId, descricao, inicio, dias, uteis, vencimento, responsavel, u.id]);
+    const etapa = opcao(corpo.etapa, ['cadastrado', 'distribuido', 'em_elaboracao', 'aguardando_revisao', 'aprovado', 'protocolado', 'cumprido'], { campo: 'etapa', padrao: responsavel ? 'distribuido' : 'cadastrado' });
+    const prazo = await linha(
+      `INSERT INTO prazos (processo_id, cliente_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+      [processoId, clienteId, descricao, inicio, dias, uteis, vencimento, prazoInterno, prioridade, observacoes, alertas, etapa, responsavel, u.id],
+    );
     return [201, { prazo }];
   }
 
-  if ((r = caminho.match(/^\/api\/prazos\/(\d+)\/(cumprir|perdido|reabrir|adiar|historico)$/))) {
-    if (r[2] === 'historico') exigirJuridico(u); else exigirAdvogado(u);
+  if ((r = caminho.match(/^\/api\/prazos\/(\d+)$/)) && m === 'PATCH') {
+    exigirJuridico(u);
+    const id = Number(r[1]);
+    const z = await linha('SELECT * FROM prazos WHERE id = $1', [id]);
+    if (!z) falha(404, 'Prazo não encontrado.');
+    const up = {};
+    if (corpo.descricao !== undefined) up.descricao = texto(corpo.descricao, { campo: 'descrição', max: 300, obrigatorio: true });
+    if (corpo.prazo_interno !== undefined) up.prazo_interno = data(corpo.prazo_interno, { campo: 'prazo interno' });
+    if (corpo.prioridade !== undefined) up.prioridade = opcao(corpo.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade' });
+    if (corpo.observacoes !== undefined) up.observacoes = texto(corpo.observacoes, { campo: 'observações', max: 2000 });
+    if (corpo.alertas_dias !== undefined && Array.isArray(corpo.alertas_dias)) {
+      up.alertas_dias = [...new Set(corpo.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))];
+    }
+    if (corpo.responsavel_id !== undefined) up.responsavel_id = await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }), u.conta_id);
+    if (corpo.etapa !== undefined) up.etapa = opcao(corpo.etapa, ['cadastrado', 'distribuido', 'em_elaboracao', 'aguardando_revisao', 'aprovado', 'protocolado', 'cumprido'], { campo: 'etapa' });
+    let mudouFatal = false;
+    if (corpo.vencimento !== undefined) {
+      exigirAdvogado(u);
+      const novoVenc = data(corpo.vencimento, { campo: 'data fatal', obrigatorio: true });
+      if (novoVenc !== z.vencimento) {
+        if (u.cargo && !u.cargo.permissoes?.especiais?.includes('alterar_data_fatal')) {
+          falha(403, 'Seu cargo não permite alterar a data fatal de um prazo.');
+        }
+        up.vencimento = novoVenc;
+        up.conferido_por = null;
+        up.conferido_em = null;
+        mudouFatal = true;
+      }
+    }
+    const k = Object.keys(up);
+    if (!k.length) falha(400, 'Nada para atualizar.');
+    const motivo = texto(corpo.motivo, { campo: 'motivo', max: 500 }) || 'Alteração cadastral';
+    const prazo = await transacao(async () => {
+      if (mudouFatal) {
+        await query(`INSERT INTO prazos_historico (prazo_id, vencimento_antes, vencimento_depois, motivo, usuario_id) VALUES ($1, $2, $3, $4, $5)`,
+          [id, z.vencimento, up.vencimento, motivo, u.id]);
+        if (z.conferido_em) {
+          await query(`INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo) VALUES ($1, $2, 'alterado', $3, $4, $5)`,
+            [id, u.id, JSON.stringify({ vencimento: z.vencimento }), JSON.stringify({ vencimento: up.vencimento }), motivo]);
+        }
+      }
+      return linha(`UPDATE prazos SET ${k.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING *`, [id, ...k.map((c) => up[c])]);
+    });
+    return [200, { prazo }];
+  }
+
+  if ((r = caminho.match(/^\/api\/prazos\/(\d+)\/(cumprir|perdido|reabrir|adiar|historico|conferir|conferencias|etapa|protocolar|comprovante|dispensar)$/))) {
+    if (['historico', 'conferencias', 'comprovante', 'etapa', 'conferir', 'protocolar'].includes(r[2])) exigirJuridico(u);
+    else exigirAdvogado(u);
     const id = Number(r[1]);
     const acao = r[2];
     const z = await linha('SELECT * FROM prazos WHERE id = $1', [id]);
@@ -244,17 +312,95 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
       return [200, { historico: await linhas(`SELECT h.vencimento_antes, h.vencimento_depois, h.motivo, h.em, us.nome AS usuario
         FROM prazos_historico h LEFT JOIN usuarios us ON us.id = h.usuario_id WHERE h.prazo_id = $1 ORDER BY h.em`, [id]) }];
     }
+    if (acao === 'conferencias' && m === 'GET') {
+      return [200, { conferencias: await linhas(`SELECT c.id, c.acao, c.antes, c.depois, c.motivo, c.criado_em, us.nome AS usuario
+        FROM prazos_conferencias c LEFT JOIN usuarios us ON us.id = c.usuario_id WHERE c.prazo_id = $1 ORDER BY c.criado_em DESC`, [id]) }];
+    }
+    if (acao === 'comprovante' && m === 'GET') {
+      if (!z.comprovante_bytes) falha(404, 'Este prazo não possui comprovante anexado.');
+      const bytes = Buffer.isBuffer(z.comprovante_bytes) ? z.comprovante_bytes : Buffer.from(z.comprovante_bytes);
+      return [200, { __binario: bytes, contentType: z.comprovante_mime || 'application/pdf', filename: z.comprovante_nome || `comprovante-prazo-${id}.pdf`, inline: false }];
+    }
     if (m !== 'POST') return null;
     if (acao === 'cumprir') {
-      await query(`UPDATE prazos SET situacao = 'cumprido', cumprido_em = now(), cumprido_por = $2 WHERE id = $1`, [id, u.id]);
-      return [200, { id, situacao: 'cumprido', saiu_do_radar: true }];
+      await query(`UPDATE prazos SET situacao = 'cumprido', etapa = 'cumprido', tipo_baixa = COALESCE(tipo_baixa, 'protocolo'), cumprido_em = now(), cumprido_por = $2 WHERE id = $1`, [id, u.id]);
+      return [200, { id, situacao: 'cumprido', etapa: 'cumprido', saiu_do_radar: true }];
     }
     if (acao === 'perdido') {
       await query(`UPDATE prazos SET situacao = 'perdido' WHERE id = $1`, [id]);
       return [200, { id, situacao: 'perdido', saiu_do_radar: true }];
     }
     if (acao === 'reabrir') {
-      return [200, { prazo: await linha(`UPDATE prazos SET situacao = 'aberto', cumprido_em = NULL, cumprido_por = NULL WHERE id = $1 RETURNING *`, [id]) }];
+      return [200, { prazo: await linha(`UPDATE prazos SET situacao = 'aberto', etapa = CASE WHEN etapa = 'cumprido' THEN 'aprovado' ELSE etapa END, cumprido_em = NULL, cumprido_por = NULL, tipo_baixa = NULL, motivo_baixa = NULL WHERE id = $1 RETURNING *`, [id]) }];
+    }
+    if (acao === 'etapa') {
+      const etapa = opcao(corpo.etapa, ['cadastrado', 'distribuido', 'em_elaboracao', 'aguardando_revisao', 'aprovado', 'protocolado', 'cumprido'], { campo: 'etapa', obrigatorio: true });
+      if (etapa === 'cumprido') exigirAdvogado(u);
+      const prazo = await linha(
+        `UPDATE prazos SET etapa = $2,
+          situacao = CASE WHEN $2 = 'cumprido' THEN 'cumprido' ELSE situacao END,
+          cumprido_em = CASE WHEN $2 = 'cumprido' THEN COALESCE(cumprido_em, now()) ELSE cumprido_em END,
+          cumprido_por = CASE WHEN $2 = 'cumprido' THEN COALESCE(cumprido_por, $3) ELSE cumprido_por END
+         WHERE id = $1 RETURNING *`,
+        [id, etapa, u.id],
+      );
+      return [200, { prazo }];
+    }
+    if (acao === 'conferir') {
+      const acaoConf = opcao(corpo.acao, ['conferido', 'rejeitado'], { campo: 'ação', padrao: 'conferido' });
+      const motivo = texto(corpo.motivo, { campo: 'motivo', max: 500 });
+      if (acaoConf === 'rejeitado' && !motivo) falha(400, 'Informe o motivo da rejeição para correção.');
+      const snapshot = { inicio: z.inicio, dias: z.dias, dias_uteis: z.dias_uteis, vencimento: z.vencimento };
+      const prazo = await transacao(async () => {
+        await query(`INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [id, u.id, acaoConf, JSON.stringify(snapshot), JSON.stringify(snapshot), motivo || (z.criado_por === u.id ? 'Autoconferência' : 'Dupla conferência')]);
+        if (acaoConf === 'conferido') {
+          return linha(`UPDATE prazos SET conferido_por = $2, conferido_em = now() WHERE id = $1 RETURNING *`, [id, u.id]);
+        }
+        return linha(`UPDATE prazos SET conferido_por = NULL, conferido_em = NULL WHERE id = $1 RETURNING *`, [id]);
+      });
+      return [200, { prazo, acao: acaoConf }];
+    }
+    if (acao === 'protocolar') {
+      const protocoloNumero = texto(corpo.protocolo_numero, { campo: 'número do protocolo', max: 120 });
+      const concluir = booleano(corpo.concluir, false);
+      if (concluir) exigirAdvogado(u);
+      let bytes = null;
+      let nome = null;
+      let mime = null;
+      if (corpo.comprovante_base64) {
+        const b64 = String(corpo.comprovante_base64).replace(/^data:[^;]+;base64,/, '');
+        bytes = Buffer.from(b64, 'base64');
+        if (!bytes.length || bytes.length > 5 * 1024 * 1024) falha(400, 'Comprovante deve ter entre 1 byte e 5 MB.');
+        nome = texto(corpo.comprovante_nome, { campo: 'nome do arquivo', max: 180 }) || `comprovante-${id}.pdf`;
+        mime = texto(corpo.comprovante_mime, { campo: 'tipo do arquivo', max: 80 }) || 'application/pdf';
+      }
+      if (!protocoloNumero && !bytes) falha(400, 'Informe o número do protocolo ou anexe o comprovante.');
+      const prazo = await linha(
+        `UPDATE prazos SET protocolo_numero = COALESCE($2, protocolo_numero),
+          comprovante_nome = COALESCE($3, comprovante_nome),
+          comprovante_mime = COALESCE($4, comprovante_mime),
+          comprovante_bytes = COALESCE($5, comprovante_bytes),
+          protocolado_em = now(), protocolado_por = $6,
+          etapa = CASE WHEN $7 THEN 'cumprido' ELSE 'protocolado' END,
+          situacao = CASE WHEN $7 THEN 'cumprido' ELSE situacao END,
+          tipo_baixa = CASE WHEN $7 THEN 'protocolo' ELSE tipo_baixa END,
+          cumprido_em = CASE WHEN $7 THEN now() ELSE cumprido_em END,
+          cumprido_por = CASE WHEN $7 THEN $6 ELSE cumprido_por END
+         WHERE id = $1 RETURNING id, conta_id, processo_id, cliente_id, intimacao_id, descricao, vencimento, etapa, situacao, protocolo_numero, protocolado_em, comprovante_nome`,
+        [id, protocoloNumero, nome, mime, bytes, u.id, concluir],
+      );
+      return [200, { prazo, saiu_do_radar: concluir }];
+    }
+    if (acao === 'dispensar') {
+      const tipoBaixa = opcao(corpo.tipo_baixa, ['dispensa', 'cancelado', 'perda_objeto', 'outro'], { campo: 'tipo de baixa', padrao: 'dispensa' });
+      const motivo = texto(corpo.motivo, { campo: 'justificativa', max: 500, obrigatorio: true });
+      const novaSituacao = tipoBaixa === 'cancelado' ? 'cancelado' : 'dispensado';
+      const prazo = await linha(
+        `UPDATE prazos SET situacao = $2, tipo_baixa = $3, motivo_baixa = $4, cumprido_em = now(), cumprido_por = $5 WHERE id = $1 RETURNING *`,
+        [id, novaSituacao, tipoBaixa, motivo, u.id],
+      );
+      return [200, { prazo, saiu_do_radar: true }];
     }
     if (acao === 'adiar') {
       const novo = data(corpo.vencimento, { campo: 'o novo vencimento', obrigatorio: true });
@@ -263,7 +409,11 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
       const prazo = await transacao(async () => {
         await query(`INSERT INTO prazos_historico (prazo_id, vencimento_antes, vencimento_depois, motivo, usuario_id) VALUES ($1, $2, $3, $4, $5)`,
           [id, z.vencimento, novo, motivo, u.id]);
-        return linha('UPDATE prazos SET vencimento = $2 WHERE id = $1 RETURNING *', [id, novo]);
+        if (z.conferido_em) {
+          await query(`INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo) VALUES ($1, $2, 'alterado', $3, $4, $5)`,
+            [id, u.id, JSON.stringify({ vencimento: z.vencimento }), JSON.stringify({ vencimento: novo }), motivo]);
+        }
+        return linha('UPDATE prazos SET vencimento = $2, conferido_por = NULL, conferido_em = NULL WHERE id = $1 RETURNING *', [id, novo]);
       });
       return [200, { prazo }];
     }
@@ -276,9 +426,12 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     const f = [];
     if (situacao !== 'todas') { vals.push(situacao); f.push(`t.situacao = $${vals.length}`); }
     if (params.get('responsavel') === 'eu' || !ehJuridico(u)) { vals.push(u.id); f.push(`(t.responsavel_id = $${vals.length} OR t.responsavel_id IS NULL)`); }
-    return [200, { tarefas: await linhas(`SELECT t.*, r.nome AS responsavel_nome, c.nome AS cliente_nome, p.numero_cnj
+    return [200, { tarefas: await linhas(`SELECT t.*, r.nome AS responsavel_nome, c.nome AS cliente_nome, p.numero_cnj,
+        i.tipo_documento AS intimacao_tipo_documento, i.tipo_comunicacao AS intimacao_tipo_comunicacao,
+        i.sigla_tribunal AS intimacao_tribunal, i.data_publicacao AS intimacao_data_publicacao
       FROM tarefas t LEFT JOIN usuarios r ON r.id = t.responsavel_id LEFT JOIN clientes c ON c.id = t.cliente_id
-      LEFT JOIN processos p ON p.id = t.processo_id ${f.length ? `WHERE ${f.join(' AND ')}` : ''}
+      LEFT JOIN processos p ON p.id = t.processo_id LEFT JOIN intimacoes i ON i.id = t.intimacao_id
+      ${f.length ? `WHERE ${f.join(' AND ')}` : ''}
       ORDER BY t.vencimento NULLS LAST, t.criado_em LIMIT 500`, vals) }];
   }
   async function corpoTarefa(c, parcial) {
@@ -286,6 +439,12 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     if (!parcial || c.titulo !== undefined) out.titulo = texto(c.titulo, { campo: 'o título', max: 200, obrigatorio: true });
     if (c.descricao !== undefined) out.descricao = texto(c.descricao, { campo: 'a descrição', max: 5000 });
     if (c.vencimento !== undefined) out.vencimento = data(c.vencimento, { campo: 'o vencimento' });
+    if (c.prazo_interno !== undefined) out.prazo_interno = data(c.prazo_interno, { campo: 'o prazo interno' });
+    if (c.prioridade !== undefined) out.prioridade = opcao(c.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade' });
+    if (c.observacoes !== undefined) out.observacoes = texto(c.observacoes, { campo: 'as observações', max: 2000 });
+    if (c.alertas_dias !== undefined && Array.isArray(c.alertas_dias)) {
+      out.alertas_dias = [...new Set(c.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))];
+    }
     if (c.responsavel_id !== undefined) out.responsavel_id = await exigirMembro(inteiro(c.responsavel_id, { campo: 'responsável' }), u.conta_id);
     if (c.cliente_id !== undefined) {
       out.cliente_id = inteiro(c.cliente_id, { campo: 'cliente' });
@@ -294,6 +453,10 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     if (c.processo_id !== undefined) {
       out.processo_id = inteiro(c.processo_id, { campo: 'processo' });
       if (out.processo_id && !(await linha('SELECT 1 FROM processos WHERE id = $1', [out.processo_id]))) falha(400, 'Processo não encontrado.');
+    }
+    if (c.intimacao_id !== undefined) {
+      out.intimacao_id = inteiro(c.intimacao_id, { campo: 'intimação' });
+      if (out.intimacao_id && !(await linha('SELECT 1 FROM intimacoes WHERE id = $1', [out.intimacao_id]))) falha(400, 'Intimação não encontrada.');
     }
     return out;
   }

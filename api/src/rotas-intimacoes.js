@@ -1,7 +1,8 @@
 // Rotas das OABs monitoradas e das intimações do DJEN. Conteúdo jurídico: a secretaria não acessa.
 import { linha, linhas, query, transacao } from './db.js';
-import { falha, texto, inteiro, booleano, data } from './http.js';
+import { falha, texto, inteiro, booleano, data, opcao } from './http.js';
 import { exigirJuridico, exigirAdvogado, exigirMembro } from './auth.js';
+import { registrarAuditoria } from './auditoria.js';
 import { soDigitos, lerNumeroCnj } from './cnj.js';
 import { sugerirPrazo } from './movimentos.js';
 import { calcularVencimento } from './datas.js';
@@ -37,8 +38,13 @@ const AVISO_REPUBLICACAO = 'Publicação anterior localizada neste processo — 
 const AVISO_REPUBLICACAO_SQL = AVISO_REPUBLICACAO.replace(/'/g, "''");
 const RESUMO = `i.id, i.numero_cnj, i.sigla_tribunal, i.tipo_comunicacao, i.tipo_documento, i.nome_orgao, i.nome_classe,
   i.data_disponibilizacao, i.data_publicacao, i.processo_id, i.oab_id, i.cancelada, i.lida_em IS NULL AS nova, i.link,
+  i.tratada_em, i.tratamento_tipo,
   left(regexp_replace(coalesce(i.texto, ''), '\\s+', ' ', 'g'), 300) AS resumo,
-  EXISTS (SELECT 1 FROM prazos z WHERE z.intimacao_id = i.id) AS tem_prazo, i.certidao IS NOT NULL AS tem_certidao, i.principal_id,
+  EXISTS (SELECT 1 FROM prazos z WHERE z.intimacao_id = i.id) AS tem_prazo,
+  (EXISTS (SELECT 1 FROM prazos z WHERE z.intimacao_id = i.id)
+    OR EXISTS (SELECT 1 FROM tarefas t WHERE t.intimacao_id = i.id)
+    OR EXISTS (SELECT 1 FROM compromissos cp WHERE cp.intimacao_id = i.id)) AS tem_atividades,
+  i.certidao IS NOT NULL AS tem_certidao, i.principal_id,
   (SELECT count(*) FROM intimacoes c WHERE c.principal_id = i.id)::int AS copias,
   EXISTS (SELECT 1 FROM intimacoes c WHERE c.principal_id = i.id AND c.data_disponibilizacao < i.data_disponibilizacao) AS republicada,
   LEAST(i.data_disponibilizacao, COALESCE((SELECT min(c.data_disponibilizacao) FROM intimacoes c WHERE c.principal_id = i.id), i.data_disponibilizacao)) AS primeira_disponibilizacao,
@@ -115,6 +121,10 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
     if (!booleano(params.get('copias'), false)) f.push('i.principal_id IS NULL'); // ?copias=1 mostra as repetidas também
     const vals = [];
     if (booleano(params.get('novas'), false)) f.push('i.lida_em IS NULL');
+    const trat = params.get('tratamento');
+    if (trat === 'nao_tratadas') f.push('i.lida_em IS NULL AND i.tratada_em IS NULL');
+    else if (trat === 'tratadas') f.push('(i.lida_em IS NOT NULL OR i.tratada_em IS NOT NULL)');
+    else if (trat === 'ciencia_simples') f.push("i.tratamento_tipo = 'ciencia_simples'");
     const proc = inteiro(params.get('processo'), { campo: 'processo' });
     if (proc) { vals.push(proc); f.push(`i.processo_id = $${vals.length}`); }
     const oab = inteiro(params.get('oab'), { campo: 'oab' });
@@ -136,7 +146,7 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
     return [200, { marcadas: n, saiu_do_radar: true }];
   }
 
-  if ((r = caminho.match(/^\/api\/intimacoes\/(\d+)(?:\/(lida|prazo|cadastrar-processo|certidao))?$/))) {
+  if ((r = caminho.match(/^\/api\/intimacoes\/(\d+)(?:\/(lida|tratar|reabrir-tratamento|prazo|tarefa|compromisso|cadastrar-processo|certidao))?$/))) {
     const id = Number(r[1]);
     // não lê o PDF da certidão (bytea pesado) no detalhe: só diz se já foi arquivada (tem_certidao)
     const i = await linha(`SELECT ${await colunasSemCertidao()}, certidao IS NOT NULL AS tem_certidao FROM intimacoes WHERE id = $1`, [id]);
@@ -152,45 +162,164 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
     }
 
     if (!r[2] && m === 'GET') {
-      const prazos = await linhas('SELECT id, descricao, vencimento, situacao FROM prazos WHERE intimacao_id = $1', [id]);
+      const prazos = await linhas(`SELECT z.id, z.descricao, z.vencimento, z.prazo_interno, z.prioridade, z.situacao, z.etapa, z.conferido_em, r.nome AS responsavel_nome
+        FROM prazos z LEFT JOIN usuarios r ON r.id = z.responsavel_id WHERE z.intimacao_id = $1 ORDER BY z.vencimento, z.id`, [id]);
+      const tarefas = await linhas(`SELECT t.id, t.titulo, t.vencimento, t.prazo_interno, t.prioridade, t.situacao, r.nome AS responsavel_nome
+        FROM tarefas t LEFT JOIN usuarios r ON r.id = t.responsavel_id WHERE t.intimacao_id = $1 ORDER BY t.vencimento NULLS LAST, t.id`, [id]);
+      const compromissos = await linhas(`SELECT c.id, c.tipo, c.titulo, c.inicio, c.modalidade, c.local, c.situacao, c.prioridade, r.nome AS responsavel_nome
+        FROM compromissos c LEFT JOIN usuarios r ON r.id = c.responsavel_id WHERE c.intimacao_id = $1 ORDER BY c.inicio, c.id`, [id]);
+      const clienteSugerido = i.processo_id
+        ? await linha(`SELECT c.id, c.nome FROM processo_clientes pc JOIN clientes c ON c.id = pc.cliente_id
+            WHERE pc.processo_id = $1 ORDER BY pc.cliente_id LIMIT 1`, [i.processo_id])
+        : null;
       const rep = await republicacaoDa(i);
-      const sugerido = prazos.length ? null : {
-        ...sugerirPrazoIntimacao(i),
-        // republicada: conta da 1ª publicação (o prazo pode já estar correndo desde ela)
+      const sugBase = sugerirPrazoIntimacao(i);
+      const tribunal = (i.processo_id ? (await linha('SELECT tribunal FROM processos WHERE id = $1', [i.processo_id]))?.tribunal : null)
+        || String(i.sigla_tribunal || '').toLowerCase() || null;
+      const inicioSug = rep.primeira_publicacao || i.data_disponibilizacao;
+      const calendario = tribunal && inicioSug ? await calendarioDoTribunal(tribunal, anosDoPrazo(inicioSug, sugBase.dias)) : null;
+      const vencSug = inicioSug
+        ? calcularVencimento(inicioSug, sugBase.dias, { diasUteis: sugBase.dias_uteis, feriados: (await lerAjustes()).feriados, calendario })
+        : null;
+      const sugerido = {
+        ...sugBase,
         inicio: rep.primeira_publicacao,
+        vencimento_previa: vencSug,
+        tribunal,
         ...(rep.republicada ? { republicada: true, aviso: `${AVISO_REPUBLICACAO} Início sugerido pela 1ª publicação (${rep.primeira_publicacao}); a desta é ${i.data_publicacao}.` } : {}),
       };
-      return [200, { intimacao: { ...i, ...rep }, prazos, prazo_sugerido: sugerido }];
+      return [200, { intimacao: { ...i, ...rep }, cliente_sugerido: clienteSugerido, prazos, tarefas, compromissos, prazo_sugerido: sugerido }];
     }
-    if (r[2] === 'lida' && m === 'POST') {
-      await query('UPDATE intimacoes SET lida_em = COALESCE(lida_em, now()), lida_por = COALESCE(lida_por, $2) WHERE id = $1', [id, u.id]);
-      return [200, { id, saiu_do_radar: true }];
+    if ((r[2] === 'lida' || r[2] === 'tratar') && m === 'POST') {
+      const tipoTrat = r[2] === 'tratar'
+        ? opcao(corpo.tipo, ['ciencia_simples', 'atividades'], { campo: 'tipo', padrao: 'ciencia_simples' })
+        : 'ciencia_simples';
+      await query(
+        `UPDATE intimacoes SET lida_em = COALESCE(lida_em, now()), lida_por = COALESCE(lida_por, $2),
+          tratada_em = COALESCE(tratada_em, now()), tratada_por = COALESCE(tratada_por, $2),
+          tratamento_tipo = COALESCE(tratamento_tipo, $3) WHERE id = $1`,
+        [id, u.id, tipoTrat],
+      );
+      return [200, { id, tratamento_tipo: tipoTrat, saiu_do_radar: true }];
+    }
+    if (r[2] === 'reabrir-tratamento' && m === 'POST') {
+      exigirAdvogado(u);
+      const motivo = texto(corpo.motivo, { campo: 'motivo', max: 500 }) || 'Reabertura manual do tratamento da publicação';
+      await query('UPDATE intimacoes SET lida_em = NULL, lida_por = NULL, tratada_em = NULL, tratada_por = NULL, tratamento_tipo = NULL WHERE id = $1', [id]);
+      await registrarAuditoria({ usuario: u, acao: 'intimacao.reabrir_tratamento', entidade: 'intimacao', entidadeId: id, motivo, req });
+      return [200, { id, reaberta: true }];
     }
     if (r[2] === 'prazo' && m === 'POST') {
       exigirAdvogado(u);
       const sug = sugerirPrazoIntimacao(i);
       const dias = inteiro(corpo.dias, { campo: 'dias', max: 3650 }) ?? sug.dias;
       const uteis = booleano(corpo.dias_uteis, sug.dias_uteis);
-      // prazo conta da PUBLICAÇÃO (1º dia útil após a disponibilização); calcularVencimento pula o dia de início.
-      // Republicada: sem início informado, conta da 1ª publicação (a mesma base do prazo_sugerido do detalhe)
       const rep = await republicacaoDa(i);
       const inicio = data(corpo.inicio, { campo: 'início' }) ?? rep.primeira_publicacao;
-      // tribunal: o do processo cadastrado; sem processo, a sigla que o DJEN informou na comunicação (TJES → tjes)
       const tribunal = (i.processo_id ? (await linha('SELECT tribunal FROM processos WHERE id = $1', [i.processo_id]))?.tribunal : null)
         || String(i.sigla_tribunal || '').toLowerCase() || null;
       const calendario = tribunal ? await calendarioDoTribunal(tribunal, anosDoPrazo(inicio, dias)) : null;
-      const vencimento = calcularVencimento(inicio, dias, { diasUteis: uteis, feriados: (await lerAjustes()).feriados, calendario });
+      const vencimentoCalculado = calcularVencimento(inicio, dias, { diasUteis: uteis, feriados: (await lerAjustes()).feriados, calendario });
+      const vencimento = data(corpo.vencimento, { campo: 'data fatal' }) ?? vencimentoCalculado;
+      const prazoInterno = data(corpo.prazo_interno, { campo: 'prazo interno' });
+      const prioridade = opcao(corpo.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade', padrao: 'normal' });
+      const observacoes = texto(corpo.observacoes, { campo: 'observações', max: 2000 });
+      const alertas = Array.isArray(corpo.alertas_dias)
+        ? [...new Set(corpo.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))]
+        : [3, 1, 0];
+      const clienteAuto = i.processo_id
+        ? (await linha('SELECT cliente_id FROM processo_clientes WHERE processo_id = $1 ORDER BY cliente_id LIMIT 1', [i.processo_id]))?.cliente_id ?? null
+        : null;
+      const clienteId = inteiro(corpo.cliente_id, { campo: 'cliente' }) ?? clienteAuto;
       const descricao = texto(corpo.descricao, { campo: 'descrição', max: 300 }) || sug.descricao;
       const resp = i.processo_id ? (await linha('SELECT responsavel_id FROM processos WHERE id = $1', [i.processo_id]))?.responsavel_id : null;
       const responsavel = await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }) ?? resp ?? u.id, u.conta_id);
+      const etapaInicial = responsavel ? 'distribuido' : 'cadastrado';
       const prazo = await transacao(async () => {
-        const z = await linha(`INSERT INTO prazos (processo_id, intimacao_id, descricao, inicio, dias, dias_uteis, vencimento, responsavel_id, criado_por)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`, [i.processo_id, id, descricao, inicio, dias, uteis, vencimento, responsavel, u.id]);
-        await query('UPDATE intimacoes SET lida_em = COALESCE(lida_em, now()), lida_por = COALESCE(lida_por, $2) WHERE id = $1', [id, u.id]);
+        const z = await linha(
+          `INSERT INTO prazos (processo_id, cliente_id, intimacao_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
+          [i.processo_id, clienteId, id, descricao, inicio, dias, uteis, vencimento, prazoInterno, prioridade, observacoes, alertas, etapaInicial, responsavel, u.id],
+        );
+        await query(
+          `UPDATE intimacoes SET lida_em = COALESCE(lida_em, now()), lida_por = COALESCE(lida_por, $2),
+            tratada_em = COALESCE(tratada_em, now()), tratada_por = COALESCE(tratada_por, $2),
+            tratamento_tipo = 'atividades' WHERE id = $1`,
+          [id, u.id],
+        );
         return z;
       });
       const obsRep = rep.republicada ? ` Republicação: a 1ª disponibilização foi em ${rep.primeira_disponibilizacao} (publicada em ${rep.primeira_publicacao}).` : '';
       return [201, { prazo, base_sugerida: sug.base, aviso_republicacao: rep.aviso_republicacao, avisos: avisosDoCalendario(calendario, tribunal, inicio, vencimento), observacao: `Disponibilizada em ${i.data_disponibilizacao}, publicada em ${i.data_publicacao}; o prazo começa no 1º dia útil seguinte ao início (${inicio}).${obsRep} Vencimento estimado: confira no tribunal.` }];
+    }
+    if (r[2] === 'tarefa' && m === 'POST') {
+      exigirJuridico(u);
+      const titulo = texto(corpo.titulo, { campo: 'título', max: 200, obrigatorio: true });
+      const descricao = texto(corpo.descricao, { campo: 'descrição', max: 5000 });
+      const vencimento = data(corpo.vencimento, { campo: 'vencimento' });
+      const prazoInterno = data(corpo.prazo_interno, { campo: 'prazo interno' });
+      const prioridade = opcao(corpo.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade', padrao: 'normal' });
+      const observacoes = texto(corpo.observacoes, { campo: 'observações', max: 2000 });
+      const alertas = Array.isArray(corpo.alertas_dias)
+        ? [...new Set(corpo.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))]
+        : [3, 1, 0];
+      const clienteAuto = i.processo_id
+        ? (await linha('SELECT cliente_id FROM processo_clientes WHERE processo_id = $1 ORDER BY cliente_id LIMIT 1', [i.processo_id]))?.cliente_id ?? null
+        : null;
+      const clienteId = inteiro(corpo.cliente_id, { campo: 'cliente' }) ?? clienteAuto;
+      const resp = i.processo_id ? (await linha('SELECT responsavel_id FROM processos WHERE id = $1', [i.processo_id]))?.responsavel_id : null;
+      const responsavel = await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }) ?? resp ?? u.id, u.conta_id);
+      const tarefa = await transacao(async () => {
+        const t = await linha(
+          `INSERT INTO tarefas (titulo, descricao, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, responsavel_id, cliente_id, processo_id, intimacao_id, criado_por)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+          [titulo, descricao, vencimento, prazoInterno, prioridade, observacoes, alertas, responsavel, clienteId, i.processo_id, id, u.id],
+        );
+        await query(
+          `UPDATE intimacoes SET lida_em = COALESCE(lida_em, now()), lida_por = COALESCE(lida_por, $2),
+            tratada_em = COALESCE(tratada_em, now()), tratada_por = COALESCE(tratada_por, $2),
+            tratamento_tipo = 'atividades' WHERE id = $1`,
+          [id, u.id],
+        );
+        return t;
+      });
+      return [201, { tarefa }];
+    }
+    if (r[2] === 'compromisso' && m === 'POST') {
+      exigirJuridico(u);
+      const tipo = opcao(corpo.tipo, ['audiencia', 'pericia', 'atendimento', 'outro'], { campo: 'tipo', padrao: 'audiencia' });
+      const titulo = texto(corpo.titulo, { campo: 'título', max: 200, obrigatorio: true });
+      const d = new Date(corpo.inicio);
+      if (!corpo.inicio || Number.isNaN(d.getTime())) falha(400, 'Informe data e horário válidos.');
+      const modalidade = opcao(corpo.modalidade, ['presencial', 'online', 'telefone'], { campo: 'modalidade', padrao: 'presencial' });
+      const local = texto(corpo.local, { campo: 'local ou link', max: 500 });
+      const observacoes = texto(corpo.observacoes, { campo: 'observações', max: 5000 });
+      const instrucoes = texto(corpo.instrucoes, { campo: 'instruções ao cliente', max: 1000 });
+      const prioridade = opcao(corpo.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade', padrao: 'normal' });
+      const alertas = Array.isArray(corpo.alertas_dias)
+        ? [...new Set(corpo.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))]
+        : [3, 1, 0];
+      const clienteAuto = i.processo_id
+        ? (await linha('SELECT cliente_id FROM processo_clientes WHERE processo_id = $1 ORDER BY cliente_id LIMIT 1', [i.processo_id]))?.cliente_id ?? null
+        : null;
+      const clienteId = inteiro(corpo.cliente_id, { campo: 'cliente' }) ?? clienteAuto;
+      const resp = i.processo_id ? (await linha('SELECT responsavel_id FROM processos WHERE id = $1', [i.processo_id]))?.responsavel_id : null;
+      const responsavel = await exigirMembro(inteiro(corpo.responsavel_id, { campo: 'responsável' }) ?? resp ?? u.id, u.conta_id);
+      const compromisso = await transacao(async () => {
+        const c = await linha(
+          `INSERT INTO compromissos (tipo, titulo, cliente_id, processo_id, intimacao_id, responsavel_id, inicio, modalidade, local, observacoes, instrucoes, prioridade, alertas_dias, criado_por)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+          [tipo, titulo, clienteId, i.processo_id, id, responsavel, d.toISOString(), modalidade, local, observacoes, instrucoes, prioridade, alertas, u.id],
+        );
+        await query(
+          `UPDATE intimacoes SET lida_em = COALESCE(lida_em, now()), lida_por = COALESCE(lida_por, $2),
+            tratada_em = COALESCE(tratada_em, now()), tratada_por = COALESCE(tratada_por, $2),
+            tratamento_tipo = 'atividades' WHERE id = $1`,
+          [id, u.id],
+        );
+        return c;
+      });
+      return [201, { compromisso }];
     }
     if (r[2] === 'cadastrar-processo' && m === 'POST') {
       exigirAdvogado(u);

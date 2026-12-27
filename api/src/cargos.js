@@ -38,6 +38,7 @@ export const ESPECIAIS = [
   { id: 'atender_fila', nome: 'Atender a fila sem equipe', dica: 'Conversas que ainda não têm equipe nem responsável.' },
   { id: 'atribuir_conversas', nome: 'Passar conversa para outra pessoa', dica: 'Sem isto, só puxa para si.' },
   { id: 'conectar_whatsapp', nome: 'Cadastrar números de WhatsApp', dica: 'Criar, ligar e desligar números.' },
+  { id: 'alterar_data_fatal', nome: 'Alterar data fatal ou dispensar prazo', dica: 'Sem isto, não pode adiar data fatal nem dispensar/cancelar prazo.' },
 ];
 export const ALCANCES = [
   { id: 'meus', nome: 'Só as conversas dela' },
@@ -69,7 +70,21 @@ export const MODELOS = [
     descricao: 'Trabalha tudo do jurídico e atende as equipes dele. Vê o financeiro, não mexe em configurações.',
     permissoes: { modulos: { radar: ['ver'], whatsapp: TUDO, agenda: TUDO, clientes: TUDO, documentos: TUDO, processos: TUDO,
       intimacoes: TUDO, pecas: TUDO, financeiro: ['ver', 'criar'], relatorios: ['ver'], chat: ['ver', 'criar'] },
-      especiais: ['ver_valores', 'atribuir_conversas', 'atender_fila'], alcance: 'equipe' },
+      especiais: ['ver_valores', 'atribuir_conversas', 'atender_fila', 'alterar_data_fatal'], alcance: 'equipe' },
+  },
+  {
+    nome: 'Controlador jurídico', cor: '#1f4e5f', papel_base: 'advogado', nivel: 2,
+    descricao: 'Controla publicações, prazos, dupla conferência, auditoria diária e relatórios de todo o escritório.',
+    permissoes: { modulos: { radar: ['ver'], agenda: TUDO, clientes: ['ver', 'editar'], documentos: TUDO, processos: TUDO,
+      intimacoes: TUDO, pecas: ['ver'], relatorios: ['ver'], chat: ['ver', 'criar'], equipe: ['ver'] },
+      especiais: ['alterar_data_fatal'], alcance: 'escritorio' },
+  },
+  {
+    nome: 'Coordenador', cor: '#0f172a', papel_base: 'advogado', nivel: 2,
+    descricao: 'Coordena equipes, prazos, revisões, relatórios e atendimento do escritório.',
+    permissoes: { modulos: { radar: ['ver'], whatsapp: TUDO, agenda: TUDO, clientes: TUDO, documentos: TUDO, processos: TUDO,
+      intimacoes: TUDO, pecas: TUDO, financeiro: ['ver', 'criar'], relatorios: ['ver'], chat: ['ver', 'criar'], equipe: ['ver', 'editar'] },
+      especiais: ['ver_valores', 'exportar', 'atribuir_conversas', 'atender_fila', 'alterar_data_fatal'], alcance: 'escritorio' },
   },
   {
     nome: 'Financeiro', cor: '#3f6212', papel_base: 'secretaria', nivel: 5,
@@ -130,17 +145,19 @@ const REGRAS = [
   [/^\/api\/(honorarios|despesas|faturas|apontamentos|financeiro|faturamento|tabelas-honorarios|tipos-despesa|tipos-atividade|categorias-profissionais)(\/|$)/, 'financeiro'],
   [/^\/api\/(relatorios|jurimetria)(\/|$)/, 'relatorios'],
   [/^\/api\/chat(\/|$)/, 'chat'],
+  [/^\/api\/auditoria\/diaria$/, 'radar'],
   [/^\/api\/(equipe|equipes|auditoria|cargos)(\/|$)/, 'equipe'],
   [/^\/api\/(ajustes|conexoes|integracoes|webhooks|tokens|meta)(\/|$)/, 'configuracoes'],
 ];
 // POST que só lê (perguntar aos autos, consultar a lei) e POST que é edição (puxar/soltar conversa, concluir)
 const POST_DE_LEITURA = [/^\/api\/whatsapp\/assistente\/simular$/, /^\/api\/processos\/\d+\/(perguntar|autos\/perguntar|sincronizar)$/, /^\/api\/legislacao\//, /^\/api\/consultas$/];
-const POST_DE_EDICAO = [/^\/api\/whatsapp\/inbox\/\d+\/(puxar|soltar)$/, /\/concluir$/, /\/reabrir$/, /\/(ler|lida|vista|vistas|cumprir|adiar)$/];
+const POST_DE_EDICAO = [/^\/api\/whatsapp\/inbox\/\d+\/(puxar|soltar)$/, /\/concluir$/, /\/reabrir$/, /\/(ler|lida|tratar|reabrir-tratamento|vista|vistas|cumprir|adiar|conferir|etapa|protocolar|dispensar)$/, /^\/api\/prazos\/\d+$/];
 const DELETE_DA_PROPRIA_AUTORIA = [/^\/api\/chat\/mensagens\/\d+$/];
 // rotas que exigem uma ação especial além do módulo
 const ESPECIAL_DA_ROTA = [
   [/^\/api\/clientes\/\d+\/exportar$/, 'exportar'],
   [/^\/api\/whatsapp\/numeros(\/|$)/, 'conectar_whatsapp', ['POST', 'PATCH', 'PUT', 'DELETE']],
+  [/^\/api\/prazos\/\d+\/(adiar|perdido|dispensar)$/, 'alterar_data_fatal', ['POST']],
 ];
 
 export function moduloDaRota(caminho, metodo) {

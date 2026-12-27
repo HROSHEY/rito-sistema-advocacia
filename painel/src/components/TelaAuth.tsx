@@ -29,6 +29,8 @@ export function TelaAuth({ onAutenticado }: Props) {
 function Entrar({ onAutenticado }: Props) {
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
+  const [codigo2fa, setCodigo2fa] = useState('');
+  const [requer2fa, setRequer2fa] = useState(false);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
 
@@ -37,8 +39,11 @@ function Entrar({ onAutenticado }: Props) {
     setErro(null);
     setCarregando(true);
     try {
-      onAutenticado(await authApi.entrar(email, senha));
+      onAutenticado(await authApi.entrar(email, senha, requer2fa ? codigo2fa : undefined));
     } catch (err) {
+      if (err instanceof ErroApi && err.dados && typeof err.dados === 'object' && 'requer_2fa' in err.dados && err.dados.requer_2fa) {
+        setRequer2fa(true);
+      }
       setErro(err instanceof ErroApi ? err.message : 'Não deu para entrar. Tente de novo.');
     } finally {
       setCarregando(false);
@@ -65,6 +70,13 @@ function Entrar({ onAutenticado }: Props) {
           <span>Senha</span>
           <input className="k-input" type="password" required autoComplete="current-password" value={senha} onChange={(e) => setSenha(e.target.value)} />
         </label>
+        {requer2fa && (
+          <label className="k-campo">
+            <span>Código de verificação (2FA)</span>
+            <input className="k-input" type="text" inputMode="numeric" pattern="[0-9]*" maxLength={6} required autoFocus
+              placeholder="000000" value={codigo2fa} onChange={(e) => setCodigo2fa(e.target.value)} />
+          </label>
+        )}
         {erro && <div role="alert" className="k-auth-erro">{erro}</div>}
         <button type="submit" disabled={carregando} className="k-botao k-botao-escuro k-auth-principal">
           {carregando ? 'Entrando…' : 'Entrar'}

@@ -168,8 +168,10 @@ export async function textoDoLembrete(c, cfg) {
 }
 
 // ---------- fila ----------
-const SELECT_COMP = `SELECT c.*, cl.nome AS cliente_nome, cl.telefone, cl.whatsapp_autorizado, cl.ativo AS cliente_ativo
-  FROM compromissos c JOIN clientes cl ON cl.id = c.cliente_id`;
+const SELECT_COMP = `SELECT c.*, COALESCE(cl.nome, 'Sem cliente') AS cliente_nome, cl.telefone, cl.whatsapp_autorizado, cl.ativo AS cliente_ativo,
+    i.tipo_documento AS intimacao_tipo_documento, i.tipo_comunicacao AS intimacao_tipo_comunicacao,
+    i.sigla_tribunal AS intimacao_tribunal, i.data_publicacao AS intimacao_data_publicacao
+  FROM compromissos c LEFT JOIN clientes cl ON cl.id = c.cliente_id LEFT JOIN intimacoes i ON i.id = c.intimacao_id`;
 
 // coloca na fila os lembretes que chegaram na hora (dentro da conta)
 export async function enfileirarLembretes({ agora = new Date() } = {}) {
@@ -335,12 +337,21 @@ async function corpoCompromisso(c, parcial) {
   const out = {};
   if (!parcial || c.tipo !== undefined) out.tipo = opcao(c.tipo, TIPOS, { campo: 'tipo', padrao: parcial ? undefined : 'atendimento' });
   if (!parcial || c.cliente_id !== undefined) {
-    out.cliente_id = inteiro(c.cliente_id, { campo: 'o cliente', obrigatorio: true });
-    if (!(await linha('SELECT 1 FROM clientes WHERE id = $1', [out.cliente_id]))) falha(400, 'Cliente não encontrado.');
+    const temVinculoJuridico = c.processo_id !== undefined || c.intimacao_id !== undefined;
+    out.cliente_id = inteiro(c.cliente_id, { campo: 'o cliente', obrigatorio: !parcial && !temVinculoJuridico });
+    if (out.cliente_id && !(await linha('SELECT 1 FROM clientes WHERE id = $1', [out.cliente_id]))) falha(400, 'Cliente não encontrado.');
   }
   if (c.processo_id !== undefined) {
     out.processo_id = inteiro(c.processo_id, { campo: 'processo' });
     if (out.processo_id && !(await linha('SELECT 1 FROM processos WHERE id = $1', [out.processo_id]))) falha(400, 'Processo não encontrado.');
+  }
+  if (c.intimacao_id !== undefined) {
+    out.intimacao_id = inteiro(c.intimacao_id, { campo: 'intimação' });
+    if (out.intimacao_id && !(await linha('SELECT 1 FROM intimacoes WHERE id = $1', [out.intimacao_id]))) falha(400, 'Intimação não encontrada.');
+  }
+  if (c.prioridade !== undefined) out.prioridade = opcao(c.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade' });
+  if (c.alertas_dias !== undefined && Array.isArray(c.alertas_dias)) {
+    out.alertas_dias = [...new Set(c.alertas_dias.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 90))];
   }
   if (c.responsavel_id !== undefined) {
     out.responsavel_id = inteiro(c.responsavel_id, { campo: 'responsável' });
@@ -404,10 +415,14 @@ export async function rotasSecretaria(req, caminho, corpo, u, params) {
     const de = dataDoParametro(params.get('de'), new Date(Date.now() - 86400000), 'de');
     const ate = dataDoParametro(params.get('ate'), new Date(Date.now() + 60 * 86400000), 'ate');
     const cliente = inteiro(params.get('cliente'), { campo: 'cliente' });
-    const lista = await linhas(`SELECT c.*, COALESCE(cl.nome, ld.nome, 'Novo contato') AS cliente_nome, cl.whatsapp_autorizado, p.numero_cnj,
+    const lista = await linhas(`SELECT c.*, COALESCE(cl.nome, ld.nome, p.numero_cnj, 'Sem cliente') AS cliente_nome, cl.whatsapp_autorizado, p.numero_cnj,
+        i.tipo_documento AS intimacao_tipo_documento, i.tipo_comunicacao AS intimacao_tipo_comunicacao,
+        i.sigla_tribunal AS intimacao_tribunal, i.data_publicacao AS intimacao_data_publicacao,
         (SELECT situacao FROM wa_fila f WHERE f.compromisso_id = c.id AND f.situacao <> 'cancelada' ORDER BY f.id DESC LIMIT 1) AS lembrete
-      FROM compromissos c LEFT JOIN clientes cl ON cl.id = c.cliente_id LEFT JOIN leads ld ON ld.id = c.lead_id LEFT JOIN processos p ON p.id = c.processo_id
-      WHERE (c.cliente_id IS NOT NULL OR c.lead_id IS NOT NULL) AND c.inicio BETWEEN $1 AND $2 AND ($3::int IS NULL OR c.cliente_id = $3) ORDER BY c.inicio LIMIT 300`, [de.toISOString(), ate.toISOString(), cliente]);
+      FROM compromissos c LEFT JOIN clientes cl ON cl.id = c.cliente_id LEFT JOIN leads ld ON ld.id = c.lead_id
+      LEFT JOIN processos p ON p.id = c.processo_id LEFT JOIN intimacoes i ON i.id = c.intimacao_id
+      WHERE (c.cliente_id IS NOT NULL OR c.lead_id IS NOT NULL OR c.processo_id IS NOT NULL OR c.intimacao_id IS NOT NULL)
+        AND c.inicio BETWEEN $1 AND $2 AND ($3::int IS NULL OR c.cliente_id = $3) ORDER BY c.inicio LIMIT 300`, [de.toISOString(), ate.toISOString(), cliente]);
     const fuso = await fusoDoEscritorio();
     return [200, { compromissos: lista.map((c) => apresentarComp(c, fuso)) }];
   }

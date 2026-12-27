@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  Activity,
   AlertTriangle,
   ArrowUpRight,
   Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -16,10 +16,12 @@ import {
   Landmark,
   RefreshCw,
   Scale,
+  ShieldAlert,
   Users,
 } from 'lucide-react';
 import {
   api,
+  auditoriaApi,
   clientesApi,
   ErroApi,
   intimacoesApi,
@@ -27,6 +29,7 @@ import {
   prazosApi,
   processosApi,
   radarApi,
+  type AuditoriaDiaria,
   type ItemRadar,
   type Prazo,
   type ProcessoResumo,
@@ -321,6 +324,9 @@ function Mostrador({ quando, progresso }: { quando: string | null | undefined; p
 
 export function RadarInicio({ sessao, buscaGlobal, onIrPara, onAtualizarResumo }: Props) {
   const [escopo, setEscopo] = useState<'todos' | 'eu'>('todos');
+  const [janelaAudiencias, setJanelaAudiencias] = useState<7 | 14>(7);
+  const [auditoriaDiaria, setAuditoriaDiaria] = useState<AuditoriaDiaria | null>(null);
+  const [auditoriaAberta, setAuditoriaAberta] = useState(false);
   const [pautaAberta, setPautaAberta] = useState(false);
   const [itens, setItens] = useState<ItemRadar[]>([]);
   const [prazos, setPrazos] = useState<Prazo[]>([]);
@@ -337,7 +343,7 @@ export function RadarInicio({ sessao, buscaGlobal, onIrPara, onAtualizarResumo }
     setCarregando(true);
     setErro(null);
     try {
-      const [rad, clis, lds, procs, przs] = await Promise.all([
+      const [rad, clis, lds, procs, przs, audD] = await Promise.all([
         radarApi.listar(escopo, 14),
         clientesApi.listar().catch(() => ({ clientes: [] })),
         leadsApi.listar('abertos').catch(() => ({ leads: [] })),
@@ -347,12 +353,16 @@ export function RadarInicio({ sessao, buscaGlobal, onIrPara, onAtualizarResumo }
         sessao.permissoes.juridico
           ? prazosApi.listar('todos', undefined, { porEquipe: true }).catch(() => ({ prazos: [] }))
           : Promise.resolve({ prazos: [] }),
+        sessao.permissoes.juridico
+          ? auditoriaApi.diaria().catch(() => null)
+          : Promise.resolve(null),
       ]);
       setItens(Array.isArray(rad?.itens) ? rad.itens : []);
       setTotalClientes(clis.clientes.length);
       setTotalLeads(lds.leads.length);
       setProcessos(procs.processos);
       setPrazos(przs.prazos);
+      setAuditoriaDiaria(audD);
       onAtualizarResumo?.();
     } catch (err) {
       setErro(err instanceof ErroApi ? err.message : 'Erro ao carregar o Radar.');
@@ -383,7 +393,16 @@ export function RadarInicio({ sessao, buscaGlobal, onIrPara, onAtualizarResumo }
     () => prazosAbertos.filter((p) => diffDiasIso(p.vencimento) === 0).length,
     [prazosAbertos],
   );
+  const semConferencia = useMemo(
+    () => prazosAbertos.filter((p) => !p.conferido_em).length,
+    [prazosAbertos],
+  );
   const audiencias = useMemo(() => itens.filter((i) => i.tipo === 'compromisso'), [itens]);
+  const audienciasJanela = useMemo(
+    () => audiencias.filter((a) => !a.quando || diffDiasIso(a.quando.slice(0, 10)) <= janelaAudiencias),
+    [audiencias, janelaAudiencias],
+  );
+  const tarefasPendentes = useMemo(() => itens.filter((i) => i.tipo === 'tarefa'), [itens]);
   const intimacoes = useMemo(() => itens.filter((i) => i.tipo === 'intimacao'), [itens]);
   const movNovas = useMemo(
     () => processos.reduce((acc, p) => acc + Number(p.movimentacoes_novas || 0), 0),
@@ -640,37 +659,48 @@ export function RadarInicio({ sessao, buscaGlobal, onIrPara, onAtualizarResumo }
             <button type="button" className="sl-interno" onClick={() => onIrPara('prazos')}>
               <div className="sl-interno-cab">
                 <span className="sl-mini-icone"><Hourglass className="w-3.5 h-3.5" /></span>
-                Prazos para hoje
+                Prazos fatais hoje
               </div>
               <div className="sl-interno-base">
                 <div>
-                  <div className="sl-num">{vencemHoje + atrasados}</div>
+                  <div className="sl-num">{vencemHoje}</div>
                   <div className="sl-interno-nota" data-tom={atrasados > 0 ? 'urgente' : 'neutro'}>
                     {atrasados > 0 ? `${atrasados} atrasado${atrasados === 1 ? '' : 's'}` : 'nenhum atrasado'}
+                    {semConferencia > 0 ? ` · ${semConferencia} s/ conf.` : ''}
                   </div>
                 </div>
                 <MiniColunas valores={seriePrazos.vals} destaques={[0, 1]} rotulos={seriePrazos.rot} />
               </div>
             </button>
-            <button type="button" className="sl-interno" onClick={() => onIrPara('agenda')}>
-              <div className="sl-interno-cab">
-                <span className="sl-mini-icone"><CalendarDays className="w-3.5 h-3.5" /></span>
-                Audiências
+            <div className="sl-interno cursor-pointer" onClick={() => onIrPara('agenda')} role="button" tabIndex={0}>
+              <div className="sl-interno-cab flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="sl-mini-icone"><CalendarDays className="w-3.5 h-3.5" /></span>
+                  Audiências ({janelaAudiencias}d)
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); setJanelaAudiencias((j) => (j === 7 ? 14 : 7)); }}
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-black/5 hover:bg-black/10 text-neutral-600 cursor-pointer"
+                  title="Alternar entre 7 e 14 dias"
+                >
+                  {janelaAudiencias === 7 ? 'ver 14d' : 'ver 7d'}
+                </button>
               </div>
               <div className="sl-interno-base">
                 <div>
-                  <div className="sl-num">{audiencias.length}</div>
+                  <div className="sl-num">{audienciasJanela.length}</div>
                   <div className="sl-interno-nota">
                     {proximaAudiencia?.quando ? `próxima ${formatarDataDiaMes(proximaAudiencia.quando)}` : 'nenhuma marcada'}
                   </div>
                 </div>
-                <MiniTrilha dias={trilhaAudiencias} />
+                <MiniTrilha dias={trilhaAudiencias.slice(0, janelaAudiencias + 1)} />
               </div>
-            </button>
+            </div>
             <button type="button" className="sl-interno" onClick={() => onIrPara('intimacoes')}>
               <div className="sl-interno-cab">
                 <span className="sl-mini-icone"><Inbox className="w-3.5 h-3.5" /></span>
-                Intimações a ler
+                Publicações não tratadas
               </div>
               <div className="sl-interno-base">
                 <div>
@@ -684,15 +714,17 @@ export function RadarInicio({ sessao, buscaGlobal, onIrPara, onAtualizarResumo }
                 )}
               </div>
             </button>
-            <button type="button" className="sl-interno" onClick={() => onIrPara('processos')}>
+            <button type="button" className="sl-interno" onClick={() => onIrPara('agenda')}>
               <div className="sl-interno-cab">
-                <span className="sl-mini-icone"><Activity className="w-3.5 h-3.5" /></span>
-                Andamentos novos
+                <span className="sl-mini-icone"><CheckSquare className="w-3.5 h-3.5" /></span>
+                Tarefas pendentes
               </div>
               <div className="sl-interno-base">
                 <div>
-                  <div className="sl-num">{movNovas}</div>
-                  <div className="sl-interno-nota">em {processos.length} processos</div>
+                  <div className="sl-num">{tarefasPendentes.length}</div>
+                  <div className="sl-interno-nota">
+                    {movNovas > 0 ? `${movNovas} andamentos novos` : 'providências internas'}
+                  </div>
                 </div>
                 <MiniColunas
                   valores={andamentosPorProcesso.map((p) => p.n)}
@@ -702,6 +734,42 @@ export function RadarInicio({ sessao, buscaGlobal, onIrPara, onAtualizarResumo }
               </div>
             </button>
           </div>
+          {auditoriaDiaria && auditoriaDiaria.total_inconsistencias > 0 && (
+            <div className="mt-3 rounded-2xl bg-amber-50/90 border border-amber-200/80 px-3.5 py-2.5 text-xs text-amber-900">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+                  <strong>Auditoria diária:</strong> {auditoriaDiaria.total_inconsistencias} ponto(s) de atenção
+                  {auditoriaDiaria.resumo.sem_conferencia > 0 ? ` · ${auditoriaDiaria.resumo.sem_conferencia} sem conferência` : ''}
+                  {auditoriaDiaria.resumo.vencidos_sem_comprovante > 0 ? ` · ${auditoriaDiaria.resumo.vencidos_sem_comprovante} vencidos sem comprovante` : ''}
+                  {auditoriaDiaria.resumo.lembretes_hoje > 0 ? ` · ${auditoriaDiaria.resumo.lembretes_hoje} alertas de prazo hoje` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAuditoriaAberta((v) => !v)}
+                  className="font-semibold text-amber-950 underline cursor-pointer"
+                >
+                  {auditoriaAberta ? 'Ocultar' : 'Ver detalhes'}
+                </button>
+              </div>
+              {auditoriaAberta && (
+                <div className="mt-2 pt-2 border-t border-amber-200/80 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  <button type="button" onClick={() => onIrPara('prazos')} className="text-left hover:underline cursor-pointer">
+                    Sem responsável: <strong>{auditoriaDiaria.resumo.sem_responsavel}</strong>
+                  </button>
+                  <button type="button" onClick={() => onIrPara('prazos')} className="text-left hover:underline cursor-pointer">
+                    Sem conferência: <strong>{auditoriaDiaria.resumo.sem_conferencia}</strong>
+                  </button>
+                  <button type="button" onClick={() => onIrPara('prazos')} className="text-left hover:underline cursor-pointer">
+                    Fatais sem peça: <strong>{auditoriaDiaria.resumo.fatais_sem_peca}</strong>
+                  </button>
+                  <button type="button" onClick={() => onIrPara('intimacoes')} className="text-left hover:underline cursor-pointer">
+                    Republicações: <strong>{auditoriaDiaria.resumo.republicacoes_pendentes}</strong>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </article>
 
         {/* ========== Mesa · Tribuna · Cartório ========== */}

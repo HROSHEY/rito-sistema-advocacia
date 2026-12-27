@@ -103,8 +103,8 @@ export async function montarRadar(u, { de = 'eu', dias = 7, tipos = TIPOS, agora
   const itens = [];
 
   if (quer('prazo')) {
-    const rs = await linhas(`SELECT z.id, z.descricao, z.vencimento, z.processo_id, p.numero_cnj, z.cliente_id, c.nome AS cliente_nome,
-        z.responsavel_id, r.nome AS responsavel_nome
+    const rs = await linhas(`SELECT z.id, z.descricao, z.vencimento, z.prazo_interno, z.prioridade, z.etapa, z.conferido_em,
+        z.processo_id, p.numero_cnj, z.cliente_id, c.nome AS cliente_nome, z.responsavel_id, r.nome AS responsavel_nome
       FROM prazos z LEFT JOIN processos p ON p.id = z.processo_id LEFT JOIN clientes c ON c.id = z.cliente_id
       LEFT JOIN usuarios r ON r.id = z.responsavel_id
       WHERE z.situacao = 'aberto' AND z.vencimento <= $2 ${filtroResp('z.responsavel_id')}
@@ -112,6 +112,7 @@ export async function montarRadar(u, { de = 'eu', dias = 7, tipos = TIPOS, agora
     // os da última semana e os que vencem logo vêm primeiro: centenas de prazos esquecidos não escondem o de hoje
     for (const z of rs) {
       itens.push({ id: `prazo:${z.id}`, tipo: 'prazo', titulo: juridico ? z.descricao : 'Prazo', vencimento: z.vencimento,
+        prazo_interno: z.prazo_interno, prioridade: z.prioridade, etapa: z.etapa, conferido: !!z.conferido_em,
         processo_id: z.processo_id, numero_cnj: z.numero_cnj, cliente: z.cliente_id ? { id: z.cliente_id, nome: z.cliente_nome } : null,
         responsavel: z.responsavel_id ? { id: z.responsavel_id, nome: z.responsavel_nome } : null,
         acoes: juridico ? ['abrir', 'cumprir', 'adiar'] : [] });
@@ -174,14 +175,14 @@ export async function montarRadar(u, { de = 'eu', dias = 7, tipos = TIPOS, agora
 
   if (quer('tarefa')) {
     const filtro = juridico ? filtroResp('t.responsavel_id') : 'AND (t.responsavel_id = $1 OR t.responsavel_id IS NULL)';
-    const rs = await linhas(`SELECT t.id, t.titulo, t.vencimento, t.cliente_id, c.nome AS cliente_nome, t.processo_id, p.numero_cnj,
+    const rs = await linhas(`SELECT t.id, t.titulo, t.vencimento, t.prioridade, t.cliente_id, c.nome AS cliente_nome, t.processo_id, p.numero_cnj,
         t.responsavel_id, r.nome AS responsavel_nome
       FROM tarefas t LEFT JOIN clientes c ON c.id = t.cliente_id LEFT JOIN processos p ON p.id = t.processo_id
       LEFT JOIN usuarios r ON r.id = t.responsavel_id
-      WHERE t.situacao = 'aberta' AND t.vencimento <= $2 ${filtro}
-      ORDER BY (t.vencimento >= $2::date - 7) DESC, t.vencimento LIMIT ${limite}`, [u.id, hoje]);
+      WHERE t.situacao = 'aberta' AND (t.vencimento IS NULL OR t.vencimento <= $2) ${filtro}
+      ORDER BY (t.vencimento IS NULL) ASC, (t.vencimento >= $3::date - 7) DESC, t.vencimento LIMIT ${limite}`, [u.id, ate, hoje]);
     for (const t of rs) {
-      itens.push({ id: `tarefa:${t.id}`, tipo: 'tarefa', titulo: t.titulo, vencimento: t.vencimento,
+      itens.push({ id: `tarefa:${t.id}`, tipo: 'tarefa', titulo: t.titulo, vencimento: t.vencimento, prioridade: t.prioridade,
         cliente: t.cliente_id ? { id: t.cliente_id, nome: t.cliente_nome } : null, processo_id: t.processo_id, numero_cnj: t.numero_cnj,
         responsavel: t.responsavel_id ? { id: t.responsavel_id, nome: t.responsavel_nome } : null, acoes: ['abrir', 'concluir'] });
     }

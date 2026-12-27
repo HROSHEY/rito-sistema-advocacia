@@ -8,13 +8,18 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
+  FileCheck2,
   History,
   Plus,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
+  Upload,
   X,
 } from 'lucide-react';
 import {
+  cargoEspecial,
   clientesApi,
   ErroApi,
   prazosApi,
@@ -99,7 +104,7 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
     return { ano: y, mes: m - 1 };
   });
   const [visao, setVisao] = useState<'mes' | 'semana' | 'lista'>('mes');
-  const [filtros, setFiltros] = useState({ abertos: true, cumpridos: true, perdidos: true });
+  const [filtros, setFiltros] = useState({ abertos: true, cumpridos: true, perdidos: true, semConferencia: false });
   const [prazos, setPrazos] = useState<Prazo[]>([]);
   const [processos, setProcessos] = useState<ProcessoResumo[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
@@ -118,6 +123,18 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
   const [inicioCalc, setInicioCalc] = useState(hoje);
   const [diasCalc, setDiasCalc] = useState('15');
   const [diasUteis, setDiasUteis] = useState(true);
+  const [prazoInternoNovo, setPrazoInternoNovo] = useState('');
+  const [prioridadeNovo, setPrioridadeNovo] = useState<'normal' | 'alta' | 'urgente'>('normal');
+  const [observacoesNovo, setObservacoesNovo] = useState('');
+
+  // Protocolo / Dispensa / Conferência no detalhe
+  const [protocolando, setProtocolando] = useState(false);
+  const [protocoloNum, setProtocoloNum] = useState('');
+  const [comprovanteArq, setComprovanteArq] = useState<{ base64: string; nome: string; mime: string } | null>(null);
+  const [concluirAoProtocolar, setConcluirAoProtocolar] = useState(false);
+  const [dispensando, setDispensando] = useState(false);
+  const [tipoBaixa, setTipoBaixa] = useState<'dispensa' | 'cancelado' | 'perda_objeto' | 'outro'>('dispensa');
+  const [motivoDispensa, setMotivoDispensa] = useState('');
   const [previaCalc, setPreviaCalc] = useState<{ vencimento: string; observacao: string } | null>(null);
   const [erroModal, setErroModal] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
@@ -177,6 +194,7 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
       if (p.situacao === 'aberto' && !filtros.abertos) return false;
       if (p.situacao === 'cumprido' && !filtros.cumpridos) return false;
       if (p.situacao === 'perdido' && !filtros.perdidos) return false;
+      if (filtros.semConferencia && p.conferido_em) return false;
       if (!q) return true;
       return (
         p.descricao.toLowerCase().includes(q) ||
@@ -257,12 +275,18 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
         descricao,
         processo_id: processoId ? Number(processoId) : undefined,
         cliente_id: clienteId ? Number(clienteId) : undefined,
+        prazo_interno: prazoInternoNovo || undefined,
+        prioridade: prioridadeNovo,
+        observacoes: observacoesNovo.trim() || undefined,
         ...(modoData === 'fixa'
           ? { vencimento }
           : { inicio: inicioCalc, dias: Number(diasCalc), dias_uteis: diasUteis }),
       });
       setModalNovo(false);
       setDescricao('');
+      setPrazoInternoNovo('');
+      setPrioridadeNovo('normal');
+      setObservacoesNovo('');
       setPreviaCalc(null);
       await carregar();
       setSelecionadoId(res.prazo.id);
@@ -271,6 +295,79 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
     } finally {
       setSalvando(false);
     }
+  }
+
+  async function validarConferencia(id: number, acao: 'conferido' | 'rejeitado') {
+    setErro(null);
+    let motivo: string | undefined;
+    if (acao === 'rejeitado') {
+      const r = window.prompt('Motivo da rejeição para correção:');
+      if (!r || !r.trim()) return;
+      motivo = r.trim();
+    }
+    try {
+      await prazosApi.conferir(id, acao, motivo);
+      await carregar();
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : 'Erro ao registrar conferência.');
+    }
+  }
+
+  async function alterarEtapa(id: number, etapa: NonNullable<Prazo['etapa']>) {
+    setErro(null);
+    try {
+      await prazosApi.mudarEtapa(id, etapa);
+      await carregar();
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : 'Erro ao atualizar etapa.');
+    }
+  }
+
+  async function salvarProtocolo(e: FormEvent) {
+    e.preventDefault();
+    if (!selecionado) return;
+    setErro(null);
+    try {
+      await prazosApi.protocolar(selecionado.id, {
+        protocolo_numero: protocoloNum.trim() || undefined,
+        comprovante_base64: comprovanteArq?.base64,
+        comprovante_nome: comprovanteArq?.nome,
+        comprovante_mime: comprovanteArq?.mime,
+        concluir: concluirAoProtocolar,
+      });
+      setProtocolando(false);
+      setProtocoloNum('');
+      setComprovanteArq(null);
+      await carregar();
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : 'Erro ao registrar protocolo.');
+    }
+  }
+
+  async function salvarDispensa(e: FormEvent) {
+    e.preventDefault();
+    if (!selecionado || !motivoDispensa.trim()) return;
+    setErro(null);
+    try {
+      await prazosApi.dispensar(selecionado.id, tipoBaixa, motivoDispensa.trim());
+      setDispensando(false);
+      setMotivoDispensa('');
+      await carregar();
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : 'Erro ao dispensar prazo.');
+    }
+  }
+
+  function lerArquivoComprovante(file: File | null) {
+    if (!file) { setComprovanteArq(null); return; }
+    if (file.size > 5 * 1024 * 1024) { setErro('O comprovante deve ter no máximo 5 MB.'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setComprovanteArq({ base64: reader.result, nome: file.name, mime: file.type || 'application/pdf' });
+      }
+    };
+    reader.readAsDataURL(file);
   }
 
   async function marcarCumprido(id: number) {
@@ -438,6 +535,7 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                 ['abertos', 'Prazos em aberto', 'accent-[#1c2026]'],
                 ['cumpridos', 'Cumpridos', 'accent-emerald-600'],
                 ['perdidos', 'Perdidos', 'accent-red-600'],
+                ['semConferencia', 'Aguardando conferência', 'accent-amber-600'],
               ] as const
             ).map(([k, label, accent]) => (
               <label key={k} className="flex items-center gap-2.5 text-xs text-neutral-700 cursor-pointer">
@@ -681,9 +779,47 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                 </h4>
                 <div className="mt-2 space-y-1.5 text-xs text-neutral-600">
                   <div className="flex items-center justify-between">
-                    <span className="text-neutral-400">Vencimento</span>
+                    <span className="text-neutral-400">Data fatal</span>
                     <span className="font-semibold text-[#1c2026] tabular-nums">
                       {formatarDataCurta(selecionado.vencimento)}
+                    </span>
+                  </div>
+                  {selecionado.prazo_interno && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-neutral-400">Prazo interno</span>
+                      <span className={`font-medium tabular-nums ${selecionado.prazo_interno > selecionado.vencimento ? 'text-red-600 font-semibold' : 'text-[#1c2026]'}`}>
+                        {formatarDataCurta(selecionado.prazo_interno)}
+                        {selecionado.prazo_interno > selecionado.vencimento ? ' (!)' : ''}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <span className="text-neutral-400">Prioridade</span>
+                    <span className={`font-medium capitalize ${selecionado.prioridade === 'urgente' ? 'text-red-600 font-semibold' : selecionado.prioridade === 'alta' ? 'text-amber-700' : 'text-[#1c2026]'}`}>
+                      {selecionado.prioridade || 'normal'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-400">Etapa</span>
+                    <select
+                      value={selecionado.etapa || 'cadastrado'}
+                      disabled={!sessao.permissoes.juridico}
+                      onChange={(e) => void alterarEtapa(selecionado.id, e.target.value as NonNullable<Prazo['etapa']>)}
+                      className="rounded-lg border border-black/10 bg-[#faf9f7] px-2 py-0.5 text-[11px] font-medium text-[#1c2026]"
+                    >
+                      <option value="cadastrado">Cadastrado</option>
+                      <option value="distribuido">Distribuído</option>
+                      <option value="em_elaboracao">Em elaboração</option>
+                      <option value="aguardando_revisao">Aguardando revisão</option>
+                      <option value="aprovado">Aprovado</option>
+                      <option value="protocolado">Protocolado</option>
+                      <option value="cumprido">Cumprido</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-400">Conferência</span>
+                    <span className={`text-[11px] font-semibold ${selecionado.conferido_em ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {selecionado.conferido_em ? `Validado${selecionado.conferido_por_nome ? ` (${selecionado.conferido_por_nome})` : ''}` : 'Aguardando conferência'}
                     </span>
                   </div>
                   {selecionado.cliente_nome && (
@@ -696,6 +832,45 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-neutral-400">Processo</span>
                       <span className="font-mono text-[11px] text-[#1c2026] truncate">{selecionado.numero_cnj}</span>
+                    </div>
+                  )}
+                  {selecionado.intimacao_id && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => window.dispatchEvent(new CustomEvent('rito:ir', { detail: 'intimacoes' }))}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1f4e5f] hover:underline cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Ver publicação original
+                        {selecionado.intimacao_tribunal ? ` (${selecionado.intimacao_tribunal})` : ''}
+                      </button>
+                    </div>
+                  )}
+                  {selecionado.observacoes && (
+                    <div className="rounded-xl bg-[#faf9f7] p-2 text-[11px] text-neutral-700 border border-black/[0.05]">
+                      {selecionado.observacoes}
+                    </div>
+                  )}
+                  {(selecionado.protocolo_numero || selecionado.tem_comprovante) && (
+                    <div className="rounded-xl bg-emerald-50/70 p-2 text-[11px] text-emerald-900 border border-emerald-200/70 space-y-1">
+                      {selecionado.protocolo_numero && <div>Protocolo: <strong>{selecionado.protocolo_numero}</strong></div>}
+                      {selecionado.tem_comprovante && (
+                        <a
+                          href={prazosApi.urlComprovante(selecionado.id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold underline"
+                        >
+                          <FileCheck2 className="w-3 h-3" />
+                          Baixar comprovante ({selecionado.comprovante_nome || 'arquivo'})
+                        </a>
+                      )}
+                    </div>
+                  )}
+                  {selecionado.motivo_baixa && (
+                    <div className="rounded-xl bg-neutral-100 p-2 text-[11px] text-neutral-700">
+                      Baixa ({selecionado.tipo_baixa}): {selecionado.motivo_baixa}
                     </div>
                   )}
                   {selecionado.responsavel_nome && (
@@ -715,30 +890,71 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
               </div>
 
               {/* Ações */}
-              {sessao.permissoes.advogado && (
+              {sessao.permissoes.juridico && (
                 <div className="pt-2 border-t border-black/[0.06] space-y-2">
+                  {selecionado.situacao === 'aberto' && !selecionado.conferido_em && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void validarConferencia(selecionado.id, 'conferido')}
+                        className="inline-flex items-center justify-center gap-1 rounded-full bg-[#1f4e5f] hover:bg-[#163844] text-white py-1.5 text-[11px] font-medium transition cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Validar prazo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void validarConferencia(selecionado.id, 'rejeitado')}
+                        className="inline-flex items-center justify-center gap-1 rounded-full border border-amber-300 bg-amber-50 text-amber-900 py-1.5 text-[11px] font-medium transition cursor-pointer"
+                      >
+                        Rejeitar
+                      </button>
+                    </div>
+                  )}
+
                   {selecionado.situacao === 'aberto' ? (
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={() => void marcarCumprido(selecionado.id)}
+                        onClick={() => setProtocolando((v) => !v)}
                         className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#1c2026] hover:bg-black text-white py-2 text-xs font-medium transition cursor-pointer"
                       >
-                        <Check className="w-3.5 h-3.5" />
-                        Cumprir
+                        <Upload className="w-3.5 h-3.5" />
+                        Protocolo
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdiando((v) => !v);
-                          setNovoVenc(somarDiasIso(selecionado.vencimento, 3));
-                        }}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-full border border-black/10 bg-white hover:bg-neutral-50 text-[#1c2026] py-2 text-xs font-medium transition cursor-pointer"
-                      >
-                        Adiar
-                      </button>
+                      {sessao.permissoes.advogado && cargoEspecial(sessao, 'alterar_data_fatal') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdiando((v) => !v);
+                            setNovoVenc(somarDiasIso(selecionado.vencimento, 3));
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-full border border-black/10 bg-white hover:bg-neutral-50 text-[#1c2026] py-2 text-xs font-medium transition cursor-pointer"
+                        >
+                          Adiar
+                        </button>
+                      )}
+                      {sessao.permissoes.advogado && (
+                        <button
+                          type="button"
+                          onClick={() => void marcarCumprido(selecionado.id)}
+                          className="inline-flex items-center justify-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 py-1.5 text-[11px] font-medium transition cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Cumprir
+                        </button>
+                      )}
+                      {sessao.permissoes.advogado && cargoEspecial(sessao, 'alterar_data_fatal') && (
+                        <button
+                          type="button"
+                          onClick={() => setDispensando((v) => !v)}
+                          className="inline-flex items-center justify-center gap-1 rounded-full border border-black/10 bg-white hover:bg-neutral-50 text-neutral-700 py-1.5 text-[11px] font-medium transition cursor-pointer"
+                        >
+                          Dispensar
+                        </button>
+                      )}
                     </div>
-                  ) : (
+                  ) : sessao.permissoes.advogado ? (
                     <button
                       type="button"
                       onClick={() => void reabrirPrazo(selecionado.id)}
@@ -747,6 +963,66 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                       <RotateCcw className="w-3.5 h-3.5" />
                       Reabrir prazo
                     </button>
+                  ) : null}
+
+                  {protocolando && (
+                    <form onSubmit={salvarProtocolo} className="rounded-2xl bg-[#faf9f7] p-3 space-y-2 border border-black/[0.06]">
+                      <div className="text-[11px] font-semibold text-[#1c2026]">Registrar protocolo / comprovante</div>
+                      <input
+                        value={protocoloNum}
+                        onChange={(e) => setProtocoloNum(e.target.value)}
+                        placeholder="Nº do protocolo (opcional se anexar arquivo)"
+                        className="w-full rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        type="file"
+                        accept=".pdf,image/png,image/jpeg"
+                        onChange={(e) => lerArquivoComprovante(e.target.files?.[0] || null)}
+                        className="w-full text-[11px] text-neutral-600"
+                      />
+                      {sessao.permissoes.advogado && (
+                        <label className="flex items-center gap-1.5 text-[11px] text-neutral-700 cursor-pointer">
+                          <input type="checkbox" checked={concluirAoProtocolar} onChange={(e) => setConcluirAoProtocolar(e.target.checked)} />
+                          Já dar baixa definitiva como cumprido
+                        </label>
+                      )}
+                      <div className="flex gap-2">
+                        <button type="submit" className="flex-1 rounded-full bg-[#1c2026] text-white py-1.5 text-xs font-medium cursor-pointer">
+                          Salvar
+                        </button>
+                        <button type="button" onClick={() => setProtocolando(false)} className="px-3 rounded-full border border-black/10 text-xs text-neutral-600 cursor-pointer">
+                          Cancelar
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {dispensando && (
+                    <form onSubmit={salvarDispensa} className="rounded-2xl bg-[#faf9f7] p-3 space-y-2 border border-black/[0.06]">
+                      <div className="text-[11px] font-semibold text-[#1c2026]">Baixa sem protocolo</div>
+                      <select value={tipoBaixa} onChange={(e) => setTipoBaixa(e.target.value as typeof tipoBaixa)}
+                        className="w-full rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-xs">
+                        <option value="dispensa">Dispensa de recurso / ato</option>
+                        <option value="perda_objeto">Perda de objeto</option>
+                        <option value="cancelado">Prazo cancelado</option>
+                        <option value="outro">Outro motivo legítimo</option>
+                      </select>
+                      <input
+                        required
+                        value={motivoDispensa}
+                        onChange={(e) => setMotivoDispensa(e.target.value)}
+                        placeholder="Justificativa obrigatória"
+                        className="w-full rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      <div className="flex gap-2">
+                        <button type="submit" className="flex-1 rounded-full bg-[#1c2026] text-white py-1.5 text-xs font-medium cursor-pointer">
+                          Confirmar
+                        </button>
+                        <button type="button" onClick={() => setDispensando(false)} className="px-3 rounded-full border border-black/10 text-xs text-neutral-600 cursor-pointer">
+                          Cancelar
+                        </button>
+                      </div>
+                    </form>
                   )}
 
                   {adiando && (
@@ -963,6 +1239,40 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                   )}
                 </div>
               )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Prazo interno de segurança</label>
+                  <input
+                    type="date"
+                    value={prazoInternoNovo}
+                    onChange={(e) => setPrazoInternoNovo(e.target.value)}
+                    className="w-full rounded-2xl border border-black/10 bg-[#faf9f7] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-600 mb-1">Prioridade</label>
+                  <select
+                    value={prioridadeNovo}
+                    onChange={(e) => setPrioridadeNovo(e.target.value as typeof prioridadeNovo)}
+                    className="w-full rounded-2xl border border-black/10 bg-[#faf9f7] px-3 py-2 text-sm"
+                  >
+                    <option value="normal">Normal</option>
+                    <option value="alta">Alta</option>
+                    <option value="urgente">Urgente</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 mb-1">Observações (opcional)</label>
+                <textarea
+                  rows={2}
+                  value={observacoesNovo}
+                  onChange={(e) => setObservacoesNovo(e.target.value)}
+                  placeholder="Instruções internas para a equipe"
+                  className="w-full rounded-2xl border border-black/10 bg-[#faf9f7] px-3 py-2 text-sm"
+                />
+              </div>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

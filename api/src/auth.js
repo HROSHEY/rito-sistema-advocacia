@@ -8,6 +8,8 @@
 import crypto from 'node:crypto';
 import { banco, bancoAberto, query, linha, linhas, transacao } from './db.js';
 import { falha, texto, opcao, inteiro, verificarSetupTokenCadastro } from './http.js';
+import { gerarSegredoTotp, uriOtpAuth, verificarTotp } from './totp.js';
+import { cifrar, decifrar, podeGuardarSegredos, CONTEXTO } from './segredos.js';
 
 export const PAPEIS = {
   dono: { rotulo: 'Advogado(a) responsável', juridico: true, advogado: true, admin: true },
@@ -145,7 +147,7 @@ export async function usuarioDaRequisicao(req) {
   const token = lerCookie(req, COOKIE);
   if (!token || token.length > 100) return null;
   const { rows } = await banco().query(`
-    SELECT u.id, u.conta_id, u.nome, u.email, u.papel, u.oab, u.acesso_processos, u.permissoes_extras, u.cargo_id, c.nome AS conta_nome, s.id AS sessao,
+    SELECT u.id, u.conta_id, u.nome, u.email, u.papel, u.oab, u.acesso_processos, u.permissoes_extras, u.cargo_id, u.totp_ativo, c.nome AS conta_nome, s.id AS sessao,
       s.expira_em < LOCALTIMESTAMP(0) + make_interval(days => $2) AS renovar
     FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id JOIN contas c ON c.id = u.conta_id
     WHERE s.id = $1 AND s.expira_em > LOCALTIMESTAMP(0) AND u.ativo AND c.ativo
@@ -157,7 +159,7 @@ export async function usuarioDaRequisicao(req) {
 }
 
 const publico = (u) => ({
-  usuario: { id: u.id, nome: u.nome, email: u.email, papel: u.papel, papel_rotulo: PAPEIS[u.papel].rotulo, oab: u.oab || null },
+  usuario: { id: u.id, nome: u.nome, email: u.email, papel: u.papel, papel_rotulo: PAPEIS[u.papel].rotulo, oab: u.oab || null, totp_ativo: !!u.totp_ativo },
   conta: { id: u.conta_id, nome: u.conta_nome },
   permissoes: { juridico: PAPEIS[u.papel].juridico, advogado: PAPEIS[u.papel].advogado, admin: PAPEIS[u.papel].admin,
     processos: veTodosProcessos(u) ? 'todos' : 'selecionados',
@@ -228,6 +230,12 @@ export async function rotasAuth(req, res, caminho, corpo) {
       WHERE lower(u.email) = $1 AND u.ativo AND c.ativo`, [mail])).rows[0];
     const ok = await conferirSenha(senha, u?.senha_hash || await HASH_FALSO());
     if (!u || !ok) falha(401, 'E-mail ou senha incorretos.');
+    if (u.totp_ativo && u.totp_segredo) {
+      const codigo2fa = typeof corpo.codigo_2fa === 'string' ? corpo.codigo_2fa.trim() : '';
+      if (!codigo2fa) return [401, { erro: 'Informe o código de verificação em dois fatores (2FA).', requer_2fa: true }];
+      const segredo = podeGuardarSegredos() ? decifrar(u.totp_segredo, CONTEXTO.totp(u.conta_id, u.id)) : u.totp_segredo;
+      if (!verificarTotp(segredo, codigo2fa)) falha(401, 'Código 2FA inválido ou expirado.');
+    }
     limparTentativas(`login-email-ip:${mail}:${ipDe(req)}`);
     await criarSessao(res, u.id, req);
     u.cargo = await (await import('./cargos.js')).cargoDoUsuario(u);
@@ -396,6 +404,36 @@ export async function rotasConta(req, caminho, corpo, u) {
     await query('DELETE FROM sessoes WHERE usuario_id = $1 AND id <> $2', [u.id, u.sessao]);
     await query('UPDATE tokens_api SET revogado_em = now() WHERE usuario_id = $1 AND revogado_em IS NULL', [u.id]);
     return [200, { ok: true }];
+  }
+
+  // ---------- 2FA (TOTP) ----------
+  if (caminho === '/api/eu/2fa' && req.method === 'GET') {
+    const row = await linha('SELECT totp_ativo, totp_ativado_em FROM usuarios WHERE id = $1', [u.id]);
+    return [200, { ativo: !!row?.totp_ativo, ativado_em: row?.totp_ativado_em || null }];
+  }
+  if (caminho === '/api/eu/2fa/iniciar' && req.method === 'POST') {
+    if (u.via_token) falha(403, 'Configure o 2FA pelo login no painel.');
+    const segredo = gerarSegredoTotp();
+    const guardado = podeGuardarSegredos() ? cifrar(segredo, CONTEXTO.totp(u.conta_id, u.id)) : segredo;
+    await query('UPDATE usuarios SET totp_segredo = $2, totp_ativo = false WHERE id = $1', [u.id, guardado]);
+    return [200, { segredo, otpauth_uri: uriOtpAuth({ segredo, email: u.email }) }];
+  }
+  if (caminho === '/api/eu/2fa/confirmar' && req.method === 'POST') {
+    const row = await linha('SELECT totp_segredo FROM usuarios WHERE id = $1', [u.id]);
+    if (!row?.totp_segredo) falha(400, 'Inicie a configuração do 2FA primeiro.');
+    const segredo = podeGuardarSegredos() ? decifrar(row.totp_segredo, CONTEXTO.totp(u.conta_id, u.id)) : row.totp_segredo;
+    const codigo = texto(corpo.codigo, { campo: 'código', max: 12, obrigatorio: true });
+    if (!verificarTotp(segredo, codigo)) falha(400, 'Código inválido. Confira o horário do aplicativo autenticador e tente novamente.');
+    await query('UPDATE usuarios SET totp_ativo = true, totp_ativado_em = now() WHERE id = $1', [u.id]);
+    return [200, { ok: true, ativo: true }];
+  }
+  if (caminho === '/api/eu/2fa/desativar' && req.method === 'POST') {
+    const atual = await linha('SELECT senha_hash FROM usuarios WHERE id = $1', [u.id]);
+    if (!(await conferirSenha(typeof corpo.senha === 'string' ? corpo.senha : '', atual.senha_hash))) {
+      falha(400, 'Senha incorreta.');
+    }
+    await query('UPDATE usuarios SET totp_ativo = false, totp_segredo = NULL, totp_ativado_em = NULL WHERE id = $1', [u.id]);
+    return [200, { ok: true, ativo: false }];
   }
   return null;
 }
