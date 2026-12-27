@@ -4,7 +4,7 @@ import { linha, linhas, query, transacao, comConta, banco } from './db.js';
 import { falha, texto, inteiro, opcao, data, booleano } from './http.js';
 import { ehJuridico, ehAdvogado, exigirJuridico, exigirAdvogado, exigirMembro, excedeu, ipDe } from './auth.js';
 import { calcularVencimento, motivoNaoUtil, somarDias, hoje } from './datas.js';
-import { calendarioDoTribunal, anosDoPrazo, avisosDoCalendario } from './calendarios.js';
+import { calcularPrazoCompleto } from './calculadora-prazos.js';
 import { lerAjustes } from './ajustes.js';
 import { registrarAuditoria } from './auditoria.js';
 import { equipeDoPedido } from './rotas-equipes.js';
@@ -196,24 +196,112 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     const inicio = data(corpo.inicio, { campo: 'início', obrigatorio: true });
     const dias = inteiro(corpo.dias, { campo: 'dias', max: 3650, obrigatorio: true });
     const uteis = booleano(corpo.dias_uteis, true);
-    const { feriados } = await lerAjustes();
-    // tribunal (índice do DataJud, ex.: tjes) ou processo_id: usa o calendário forense oficial do tribunal, se houver
-    let tribunal = texto(corpo.tribunal, { campo: 'tribunal', max: 12 })?.toLowerCase() || null;
+    const tribunal = texto(corpo.tribunal, { campo: 'tribunal', max: 12 })?.toLowerCase() || null;
+    const comarca = texto(corpo.comarca, { campo: 'comarca', max: 120 }) || null;
     const processoId = inteiro(corpo.processo_id, { campo: 'processo' });
-    if (!tribunal && processoId) tribunal = (await linha('SELECT tribunal FROM processos WHERE id = $1', [processoId]))?.tribunal || null;
-    const calendario = tribunal ? await calendarioDoTribunal(tribunal, anosDoPrazo(inicio, dias)) : null;
-    const vencimento = calcularVencimento(inicio, dias, { diasUteis: uteis, feriados, calendario });
-    // dias que não contaram, com o motivo (para o advogado conferir)
-    const extras = new Set(feriados);
-    const pulados = [];
-    for (let d = somarDias(inicio, 1); d <= vencimento && pulados.length < 120; d = somarDias(d, 1)) {
-      const mot = motivoNaoUtil(d, extras, calendario);
-      if (mot && !['sábado', 'domingo'].includes(mot)) pulados.push({ data: d, motivo: mot });
+    const res = await calcularPrazoCompleto({ inicio, dias, diasUteis: uteis, tribunal, comarca, processoId });
+    return [200, res];
+  }
+
+  if (caminho === '/api/prazos/auditoria-retroativa' && m === 'GET') {
+    exigirJuridico(u);
+    const abertos = await linhas(
+      `SELECT z.id, z.processo_id, z.descricao, z.inicio, z.dias, z.dias_uteis, z.vencimento, z.comarca,
+              z.regra_versao, z.auditoria_retroativa_status, p.numero_cnj, p.tribunal
+       FROM prazos z LEFT JOIN processos p ON p.id = z.processo_id
+       WHERE z.situacao = 'aberto' AND z.inicio IS NOT NULL AND z.dias IS NOT NULL
+       ORDER BY z.vencimento LIMIT 500`,
+    );
+    const divergencias = [];
+    for (const z of abertos) {
+      const inicioIso = String(z.inicio).slice(0, 10);
+      const vencAtual = String(z.vencimento).slice(0, 10);
+      const calc = await calcularPrazoCompleto({
+        inicio: inicioIso,
+        dias: Number(z.dias),
+        diasUteis: z.dias_uteis !== false,
+        tribunal: z.tribunal || null,
+        comarca: z.comarca || null,
+        processoId: z.processo_id || null,
+      });
+      if (calc.vencimento !== vencAtual) {
+        const maisProxima = vencAtual <= calc.vencimento ? vencAtual : calc.vencimento;
+        divergencias.push({
+          prazo_id: z.id,
+          processo_id: z.processo_id,
+          numero_cnj: z.numero_cnj,
+          descricao: z.descricao,
+          tribunal: calc.tribunal,
+          comarca: calc.comarca,
+          inicio: inicioIso,
+          dias: z.dias,
+          dias_uteis: z.dias_uteis !== false,
+          vencimento_atual: vencAtual,
+          vencimento_calculado: calc.vencimento,
+          data_mais_proxima: maisProxima,
+          alerta_preventivo: `Divergência detectada sem alteração automática: mantenha controle preventivo pela data mais próxima (${maisProxima.split('-').reverse().join('/')}) até validação jurídica.`,
+          auditoria_retroativa_status: z.auditoria_retroativa_status || 'pendente',
+          regra_versao: calc.regra_versao,
+          calendario_origem: calc.calendario_origem,
+          memoria_calculo: calc.memoria_calculo,
+        });
+      }
     }
-    return [200, { inicio, dias, dias_uteis: uteis, vencimento, nao_contados: pulados, tribunal,
-      calendario: calendario ? { fonte: calendario.fonte_url, fontes: calendario.fontes, conferido_em: calendario.conferido_em } : null,
-      avisos: avisosDoCalendario(calendario, tribunal, inicio, vencimento),
-      observacao: 'Vencimento estimado: feriados locais e suspensões de expediente do tribunal podem mudar a data. Confira no tribunal.' }];
+    return [200, { total_analisados: abertos.length, total_divergencias: divergencias.length, divergencias }];
+  }
+
+  if ((r = caminho.match(/^\/api\/prazos\/(\d+)\/validar-auditoria-retroativa$/)) && m === 'POST') {
+    exigirAdvogado(u);
+    const id = Number(r[1]);
+    const z = await linha('SELECT * FROM prazos WHERE id = $1', [id]);
+    if (!z) falha(404, 'Prazo não encontrado.');
+    const acaoAud = opcao(corpo.acao, ['aplicar_calculado', 'manter_atual'], { campo: 'ação', obrigatorio: true });
+    const motivo = texto(corpo.motivo, { campo: 'motivo', max: 500 });
+    if (acaoAud === 'manter_atual' && (!motivo || motivo.length < 5)) {
+      falha(400, 'Informe justificativa (mínimo 5 caracteres) para manter a data fatal atual.');
+    }
+    const inicioIso = z.inicio ? String(z.inicio).slice(0, 10) : null;
+    if (!inicioIso || !z.dias) falha(400, 'Prazo não possui início e quantidade de dias para auditoria.');
+    const calc = await calcularPrazoCompleto({
+      inicio: inicioIso,
+      dias: Number(z.dias),
+      diasUteis: z.dias_uteis !== false,
+      comarca: z.comarca || null,
+      processoId: z.processo_id || null,
+    });
+    const prazo = await transacao(async () => {
+      if (acaoAud === 'aplicar_calculado') {
+        await query(
+          `INSERT INTO prazos_historico (prazo_id, vencimento_antes, vencimento_depois, motivo, usuario_id, parametros_antes, parametros_depois)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            id,
+            z.vencimento,
+            calc.vencimento,
+            `Auditoria retroativa validada: ${motivo || 'aplicado cálculo oficial do motor unificado'}`,
+            u.id,
+            z.parametros_calculo ? JSON.stringify(z.parametros_calculo) : null,
+            JSON.stringify(calc.parametros_calculo),
+          ],
+        );
+        return linha(
+          `UPDATE prazos SET vencimento = $2, regra_versao = $3, calendario_origem = $4::jsonb, memoria_calculo = $5::jsonb,
+            parametros_calculo = $6::jsonb, conferido_por = $7, conferido_em = now(),
+            auditoria_retroativa_status = 'ajustado', auditoria_retroativa_vencimento = $2, auditoria_retroativa_em = now(), auditoria_retroativa_por = $7,
+            versao = versao + 1
+           WHERE id = $1 RETURNING *`,
+          [id, calc.vencimento, calc.regra_versao, JSON.stringify(calc.calendario_origem), JSON.stringify(calc.memoria_calculo), JSON.stringify(calc.parametros_calculo), u.id],
+        );
+      }
+      return linha(
+        `UPDATE prazos SET auditoria_retroativa_status = 'confirmado', auditoria_retroativa_vencimento = $2,
+          auditoria_retroativa_em = now(), auditoria_retroativa_por = $3, versao = versao + 1
+         WHERE id = $1 RETURNING *`,
+        [id, calc.vencimento, u.id],
+      );
+    });
+    await registrarAuditoria({ usuario: u, acao: `prazo.auditoria_retroativa.${acaoAud}`, entidade: 'prazo', entidadeId: id, motivo: motivo || 'Validação retroativa' });
+    return [200, { prazo }];
   }
 
   if (caminho === '/api/prazos' && m === 'GET') {
@@ -246,7 +334,9 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
         z.etapa, z.situacao, z.responsavel_id, z.conferido_por, z.conferido_em, z.protocolo_numero, z.protocolado_em,
         z.protocolado_por, z.comprovante_nome, z.comprovante_mime, z.comprovante_bytes IS NOT NULL AS tem_comprovante,
         z.tipo_baixa, z.motivo_baixa, z.cumprido_em, z.cumprido_por, z.criado_por, z.criado_em,
-        p.numero_cnj, c.nome AS cliente_nome, r.nome AS responsavel_nome, cf.nome AS conferido_por_nome,
+        z.comarca, z.regra_versao, z.calendario_origem, z.memoria_calculo, z.parametros_calculo, z.versao,
+        z.auditoria_retroativa_status, z.auditoria_retroativa_vencimento,
+        p.numero_cnj, p.tribunal AS processo_tribunal, c.nome AS cliente_nome, r.nome AS responsavel_nome, cf.nome AS conferido_por_nome,
         i.tipo_documento AS intimacao_tipo_documento, i.tipo_comunicacao AS intimacao_tipo_comunicacao,
         i.sigla_tribunal AS intimacao_tribunal, i.data_publicacao AS intimacao_data_publicacao
       FROM prazos z LEFT JOIN processos p ON p.id = z.processo_id LEFT JOIN clientes c ON c.id = z.cliente_id
@@ -267,11 +357,14 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     const inicio = data(corpo.inicio, { campo: 'início' });
     const dias = inteiro(corpo.dias, { campo: 'dias', max: 3650 });
     const uteis = booleano(corpo.dias_uteis, true);
-    if (!vencimento) {
-      if (!inicio || !dias) falha(400, 'Informe o vencimento, ou o início e a quantidade de dias.');
-      const trib = processoId ? (await linha('SELECT tribunal FROM processos WHERE id = $1', [processoId]))?.tribunal : null;
-      const calendario = trib ? await calendarioDoTribunal(trib, anosDoPrazo(inicio, dias)) : null;
-      vencimento = calcularVencimento(inicio, dias, { diasUteis: uteis, feriados: (await lerAjustes()).feriados, calendario });
+    const comarca = texto(corpo.comarca, { campo: 'comarca', max: 120 }) || null;
+    const tribunal = texto(corpo.tribunal, { campo: 'tribunal', max: 12 })?.toLowerCase() || null;
+    let calc = null;
+    if (inicio && dias) {
+      calc = await calcularPrazoCompleto({ inicio, dias, diasUteis: uteis, tribunal, comarca, processoId });
+      if (!vencimento) vencimento = calc.vencimento;
+    } else if (!vencimento) {
+      falha(400, 'Informe o vencimento, ou o início e a quantidade de dias.');
     }
     const prazoInterno = data(corpo.prazo_interno, { campo: 'prazo interno' });
     const prioridade = opcao(corpo.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade', padrao: 'normal' });
@@ -286,9 +379,15 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     const etapaPadrao = ajModo.modo_operacao === 'individual' ? 'em_elaboracao' : (responsavel ? 'distribuido' : 'cadastrado');
     const etapa = opcao(corpo.etapa, ETAPAS_PRAZO, { campo: 'etapa', padrao: etapaPadrao });
     const prazo = await linha(
-      `INSERT INTO prazos (processo_id, cliente_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
-      [processoId, clienteId, descricao, inicio, dias, uteis, vencimento, prazoInterno, prioridade, observacoes, alertas, etapa, responsavel, u.id],
+      `INSERT INTO prazos (processo_id, cliente_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por, comarca, regra_versao, calendario_origem, memoria_calculo, parametros_calculo)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18::jsonb, $19::jsonb) RETURNING *`,
+      [
+        processoId, clienteId, descricao, inicio, dias, uteis, vencimento, prazoInterno, prioridade, observacoes, alertas, etapa, responsavel, u.id,
+        comarca, calc?.regra_versao || 'CPC-2015-v1',
+        calc?.calendario_origem ? JSON.stringify(calc.calendario_origem) : null,
+        calc?.memoria_calculo ? JSON.stringify(calc.memoria_calculo) : null,
+        calc?.parametros_calculo ? JSON.stringify(calc.parametros_calculo) : null,
+      ],
     );
     return [201, { prazo }];
   }
@@ -298,6 +397,9 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
     const id = Number(r[1]);
     const z = await linha('SELECT * FROM prazos WHERE id = $1', [id]);
     if (!z) falha(404, 'Prazo não encontrado.');
+    if (corpo.versao !== undefined && Number(corpo.versao) !== Number(z.versao || 1)) {
+      falha(409, 'Este prazo foi alterado por outro usuário. Recarregue antes de salvar.');
+    }
     const up = {};
     if (corpo.descricao !== undefined) up.descricao = texto(corpo.descricao, { campo: 'descrição', max: 300, obrigatorio: true });
     if (corpo.prazo_interno !== undefined) up.prazo_interno = data(corpo.prazo_interno, { campo: 'prazo interno' });
@@ -313,37 +415,96 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
       const resVal = await validarTransicaoEtapa(z, up.etapa, u, { excecao: booleano(corpo.excecao, false), justificativa: corpo.justificativa });
       if (resVal.excecaoUsada) excecaoEtapa = resVal;
     }
+
+    let alterouParametros = false;
+    const novoInicio = corpo.inicio !== undefined ? data(corpo.inicio, { campo: 'início', obrigatorio: true }) : (z.inicio ? String(z.inicio).slice(0, 10) : null);
+    const novosDias = corpo.dias !== undefined ? inteiro(corpo.dias, { campo: 'dias', max: 3650, obrigatorio: true }) : z.dias;
+    const novoUteis = corpo.dias_uteis !== undefined ? booleano(corpo.dias_uteis, true) : z.dias_uteis;
+    const novaComarca = corpo.comarca !== undefined ? (texto(corpo.comarca, { campo: 'comarca', max: 120 }) || null) : z.comarca;
+    const novoProcId = corpo.processo_id !== undefined ? inteiro(corpo.processo_id, { campo: 'processo' }) : z.processo_id;
+    if (
+      (corpo.inicio !== undefined && novoInicio !== (z.inicio ? String(z.inicio).slice(0, 10) : null)) ||
+      (corpo.dias !== undefined && novosDias !== z.dias) ||
+      (corpo.dias_uteis !== undefined && novoUteis !== z.dias_uteis) ||
+      (corpo.comarca !== undefined && novaComarca !== z.comarca) ||
+      (corpo.processo_id !== undefined && novoProcId !== z.processo_id)
+    ) {
+      alterouParametros = true;
+      up.inicio = novoInicio;
+      up.dias = novosDias;
+      up.dias_uteis = novoUteis;
+      up.comarca = novaComarca;
+      up.processo_id = novoProcId;
+      if (novoInicio && novosDias) {
+        const calc = await calcularPrazoCompleto({ inicio: novoInicio, dias: novosDias, diasUteis: novoUteis, comarca: novaComarca, processoId: novoProcId });
+        up.regra_versao = calc.regra_versao;
+        up.calendario_origem = JSON.stringify(calc.calendario_origem);
+        up.memoria_calculo = JSON.stringify(calc.memoria_calculo);
+        up.parametros_calculo = JSON.stringify(calc.parametros_calculo);
+        if (corpo.vencimento === undefined && booleano(corpo.recalcular, true)) {
+          up.vencimento = calc.vencimento;
+        }
+      }
+    }
+
     let mudouFatal = false;
     if (corpo.vencimento !== undefined) {
       exigirAdvogado(u);
       const novoVenc = data(corpo.vencimento, { campo: 'data fatal', obrigatorio: true });
-      if (novoVenc !== z.vencimento) {
+      if (novoVenc !== String(z.vencimento).slice(0, 10)) {
         if (u.cargo && !u.cargo.permissoes?.especiais?.includes('alterar_data_fatal')) {
           falha(403, 'Seu cargo não permite alterar a data fatal de um prazo.');
         }
         up.vencimento = novoVenc;
-        up.conferido_por = null;
-        up.conferido_em = null;
         mudouFatal = true;
       }
+    } else if (up.vencimento && up.vencimento !== String(z.vencimento).slice(0, 10)) {
+      mudouFatal = true;
+    }
+
+    if (mudouFatal || alterouParametros) {
+      up.conferido_por = null;
+      up.conferido_em = null;
     }
     const k = Object.keys(up);
     if (!k.length) falha(400, 'Nada para atualizar.');
     const motivo = texto(corpo.motivo, { campo: 'motivo', max: 500 }) || 'Alteração cadastral';
     const prazo = await transacao(async () => {
-      if (mudouFatal) {
-        await query(`INSERT INTO prazos_historico (prazo_id, vencimento_antes, vencimento_depois, motivo, usuario_id) VALUES ($1, $2, $3, $4, $5)`,
-          [id, z.vencimento, up.vencimento, motivo, u.id]);
+      if (mudouFatal || alterouParametros) {
+        await query(
+          `INSERT INTO prazos_historico (prazo_id, vencimento_antes, vencimento_depois, motivo, usuario_id, parametros_antes, parametros_depois)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            id,
+            z.vencimento,
+            up.vencimento || z.vencimento,
+            motivo,
+            u.id,
+            z.parametros_calculo ? JSON.stringify(z.parametros_calculo) : null,
+            up.parametros_calculo || null,
+          ],
+        );
         if (z.conferido_em) {
-          await query(`INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo) VALUES ($1, $2, 'alterado', $3, $4, $5)`,
-            [id, u.id, JSON.stringify({ vencimento: z.vencimento }), JSON.stringify({ vencimento: up.vencimento }), motivo]);
+          await query(
+            `INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo)
+             VALUES ($1, $2, 'invalidacao_parametros', $3, $4, $5)`,
+            [
+              id,
+              u.id,
+              JSON.stringify({ vencimento: z.vencimento, inicio: z.inicio, dias: z.dias, dias_uteis: z.dias_uteis, comarca: z.comarca }),
+              JSON.stringify({ vencimento: up.vencimento || z.vencimento, inicio: novoInicio, dias: novosDias, dias_uteis: novoUteis, comarca: novaComarca }),
+              `Conferência invalidada por alteração de parâmetros: ${motivo}`,
+            ],
+          );
         }
       }
       if (excecaoEtapa) {
         await query(`INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo) VALUES ($1, $2, 'alterado', $3, $4, $5)`,
           [id, u.id, JSON.stringify({ etapa: z.etapa }), JSON.stringify({ etapa: up.etapa }), `Exceção autorizada: ${excecaoEtapa.justificativa}`]);
       }
-      return linha(`UPDATE prazos SET ${k.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING *`, [id, ...k.map((c) => up[c])]);
+      const sets = k.map((c, i) => `${c} = $${i + 2}${['calendario_origem', 'memoria_calculo', 'parametros_calculo'].includes(c) ? '::jsonb' : ''}`);
+      sets.push('versao = versao + 1');
+      return linha(`UPDATE prazos SET ${sets.join(', ')} WHERE id = $1 RETURNING *`, [id, ...k.map((c) => up[c])]);
     });
     if (excecaoEtapa) {
       await registrarAuditoria({ contaId: u.conta_id, usuarioId: u.id, acao: 'prazo.etapa.excecao', entidade: 'prazo', entidadeId: id, detalhes: { de: z.etapa, para: up.etapa, justificativa: excecaoEtapa.justificativa, motivos: excecaoEtapa.motivos } });
@@ -410,14 +571,24 @@ export async function rotasEscritorio(req, caminho, corpo, u, params) {
       const acaoConf = opcao(corpo.acao, ['conferido', 'rejeitado'], { campo: 'ação', padrao: 'conferido' });
       const motivo = texto(corpo.motivo, { campo: 'motivo', max: 500 });
       if (acaoConf === 'rejeitado' && !motivo) falha(400, 'Informe o motivo da rejeição para correção.');
-      const snapshot = { inicio: z.inicio, dias: z.dias, dias_uteis: z.dias_uteis, vencimento: z.vencimento };
+      const ajConf = await lerAjustes();
+      if (
+        acaoConf === 'conferido' &&
+        ajConf.modo_operacao === 'escritorio' &&
+        ajConf.regras_etapas?.dupla_conferencia_obrigatoria !== false &&
+        z.criado_por === u.id
+      ) {
+        falha(403, 'No modo Escritórios com dupla conferência ativa, outro usuário deve validar o prazo criado por você.');
+      }
+      const rotuloPadrao = ajConf.modo_operacao === 'individual' ? 'Conferência própria (Modo Individual)' : 'Dupla conferência';
+      const snapshot = { inicio: z.inicio, dias: z.dias, dias_uteis: z.dias_uteis, vencimento: z.vencimento, comarca: z.comarca, regra_versao: z.regra_versao };
       const prazo = await transacao(async () => {
         await query(`INSERT INTO prazos_conferencias (prazo_id, usuario_id, acao, antes, depois, motivo) VALUES ($1, $2, $3, $4, $5, $6)`,
-          [id, u.id, acaoConf, JSON.stringify(snapshot), JSON.stringify(snapshot), motivo || (z.criado_por === u.id ? 'Autoconferência' : 'Dupla conferência')]);
+          [id, u.id, acaoConf, JSON.stringify(snapshot), JSON.stringify(snapshot), motivo || rotuloPadrao]);
         if (acaoConf === 'conferido') {
-          return linha(`UPDATE prazos SET conferido_por = $2, conferido_em = now() WHERE id = $1 RETURNING *`, [id, u.id]);
+          return linha(`UPDATE prazos SET conferido_por = $2, conferido_em = now(), versao = versao + 1 WHERE id = $1 RETURNING *`, [id, u.id]);
         }
-        return linha(`UPDATE prazos SET conferido_por = NULL, conferido_em = NULL WHERE id = $1 RETURNING *`, [id]);
+        return linha(`UPDATE prazos SET conferido_por = NULL, conferido_em = NULL, versao = versao + 1 WHERE id = $1 RETURNING *`, [id]);
       });
       return [200, { prazo, acao: acaoConf }];
     }

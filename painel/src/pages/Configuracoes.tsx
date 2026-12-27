@@ -614,6 +614,7 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
     bloquear_saltos: true,
     exigir_conferencia_para_aprovar: true,
     permitir_excecao_autorizada: true,
+    dupla_conferencia_obrigatoria: true,
   });
   const [novoFeriado, setNovoFeriado] = useState('');
   const [carregando, setCarregando] = useState(true);
@@ -634,7 +635,7 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
         setPadrao(r.padrao.limites);
         if (r.modo_operacao) setModoOperacao(r.modo_operacao);
         if (r.dias_sem_movimentacao) setDiasParado(r.dias_sem_movimentacao);
-        if (r.regras_etapas) setRegrasEtapas(r.regras_etapas);
+        if (r.regras_etapas) setRegrasEtapas({ dupla_conferencia_obrigatoria: true, ...r.regras_etapas });
       })
       .catch((err) => setErro(mensagemDe(err, 'Erro ao carregar os ajustes.')))
       .finally(() => setCarregando(false));
@@ -655,7 +656,7 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
       aplicar(r.limites, r.feriados);
       if (r.modo_operacao) setModoOperacao(r.modo_operacao);
       if (r.dias_sem_movimentacao) setDiasParado(r.dias_sem_movimentacao);
-      if (r.regras_etapas) setRegrasEtapas(r.regras_etapas);
+      if (r.regras_etapas) setRegrasEtapas({ dupla_conferencia_obrigatoria: true, ...r.regras_etapas });
       setOk(mensagem);
     } catch (err) {
       setErro(mensagemDe(err, 'Erro ao salvar os ajustes.'));
@@ -822,6 +823,15 @@ function AbaRadar({ podeEditar }: { podeEditar: boolean }) {
                   onChange={(e) => setRegrasEtapas((p) => ({ ...p, exigir_conferencia_para_aprovar: e.target.checked }))}
                 />
                 Exigir dupla conferência para aprovar/protocolar
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!podeEditar}
+                  checked={regrasEtapas.dupla_conferencia_obrigatoria !== false}
+                  onChange={(e) => setRegrasEtapas((p) => ({ ...p, dupla_conferencia_obrigatoria: e.target.checked }))}
+                />
+                Impedir autoconferência (outro usuário deve validar)
               </label>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input

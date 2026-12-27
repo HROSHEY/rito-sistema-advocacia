@@ -5,8 +5,8 @@ import { exigirJuridico, exigirAdvogado, exigirMembro } from './auth.js';
 import { registrarAuditoria } from './auditoria.js';
 import { soDigitos, lerNumeroCnj } from './cnj.js';
 import { sugerirPrazo } from './movimentos.js';
-import { calcularVencimento } from './datas.js';
-import { calendarioDoTribunal, anosDoPrazo, avisosDoCalendario } from './calendarios.js';
+import { calcularPrazoCompleto } from './calculadora-prazos.js';
+import { hoje as hojeLocal } from './datas.js';
 import { lerAjustes } from './ajustes.js';
 import { consultarOab, emSegundoPlano, consultandoDjen, estadoDjen, certidaoDaIntimacao } from './intimacoes.js';
 
@@ -177,10 +177,16 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
       const tribunal = (i.processo_id ? (await linha('SELECT tribunal FROM processos WHERE id = $1', [i.processo_id]))?.tribunal : null)
         || String(i.sigla_tribunal || '').toLowerCase() || null;
       const inicioSug = rep.primeira_publicacao || i.data_disponibilizacao;
-      const calendario = tribunal && inicioSug ? await calendarioDoTribunal(tribunal, anosDoPrazo(inicioSug, sugBase.dias)) : null;
-      const vencSug = inicioSug
-        ? calcularVencimento(inicioSug, sugBase.dias, { diasUteis: sugBase.dias_uteis, feriados: (await lerAjustes()).feriados, calendario })
+      const calcSug = inicioSug
+        ? await calcularPrazoCompleto({
+            inicio: inicioSug,
+            dias: sugBase.dias,
+            diasUteis: sugBase.dias_uteis,
+            tribunal,
+            processoId: i.processo_id || null,
+          })
         : null;
+      const vencSug = calcSug ? calcSug.vencimento : null;
       const sugerido = {
         ...sugBase,
         inicio: rep.primeira_publicacao,
@@ -225,9 +231,9 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
       }
       const tribunal = (i.processo_id ? (await linha('SELECT tribunal FROM processos WHERE id = $1', [i.processo_id]))?.tribunal : null)
         || String(i.sigla_tribunal || '').toLowerCase() || null;
-      const calendario = tribunal ? await calendarioDoTribunal(tribunal, anosDoPrazo(inicio, dias)) : null;
-      const vencimentoCalculado = calcularVencimento(inicio, dias, { diasUteis: uteis, feriados: (await lerAjustes()).feriados, calendario });
-      const vencimento = data(corpo.vencimento, { campo: 'data fatal' }) ?? vencimentoCalculado;
+      const comarca = texto(corpo.comarca, { campo: 'comarca', max: 120 }) || null;
+      const calc = await calcularPrazoCompleto({ inicio, dias, diasUteis: uteis, tribunal, comarca, processoId: i.processo_id });
+      const vencimento = data(corpo.vencimento, { campo: 'data fatal' }) ?? calc.vencimento;
       const prazoInterno = data(corpo.prazo_interno, { campo: 'prazo interno' });
       const prioridade = opcao(corpo.prioridade, ['normal', 'alta', 'urgente'], { campo: 'prioridade', padrao: 'normal' });
       const observacoes = texto(corpo.observacoes, { campo: 'observações', max: 2000 });
@@ -247,9 +253,13 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
       const etapaInicial = ajInt.modo_operacao === 'individual' ? 'em_elaboracao' : (responsavel ? 'distribuido' : 'cadastrado');
       const prazo = await transacao(async () => {
         const z = await linha(
-          `INSERT INTO prazos (processo_id, cliente_id, intimacao_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por, justificativa_termo_inicial)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *`,
-          [i.processo_id, clienteId, id, descricao, inicio, dias, uteis, vencimento, prazoInterno, prioridade, observacoes, alertas, etapaInicial, responsavel, u.id, justificativaTermo || null],
+          `INSERT INTO prazos (processo_id, cliente_id, intimacao_id, descricao, inicio, dias, dias_uteis, vencimento, prazo_interno, prioridade, observacoes, alertas_dias, etapa, responsavel_id, criado_por, justificativa_termo_inicial, comarca, regra_versao, calendario_origem, memoria_calculo, parametros_calculo)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20::jsonb, $21::jsonb) RETURNING *`,
+          [
+            i.processo_id, clienteId, id, descricao, inicio, dias, uteis, vencimento, prazoInterno, prioridade,
+            observacoes, alertas, etapaInicial, responsavel, u.id, justificativaTermo || null,
+            comarca, calc.regra_versao, JSON.stringify(calc.calendario_origem), JSON.stringify(calc.memoria_calculo), JSON.stringify(calc.parametros_calculo),
+          ],
         );
         await query(
           `UPDATE intimacoes SET lida_em = COALESCE(lida_em, now()), lida_por = COALESCE(lida_por, $2),
@@ -263,7 +273,7 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
         await registrarAuditoria({ contaId: u.conta_id, usuarioId: u.id, acao: 'prazo.termo_inicial.republicacao', entidade: 'prazo', entidadeId: prazo.id, detalhes: { intimacao_id: id, termo_sugerido: rep.primeira_publicacao, termo_escolhido: inicio, justificativa: justificativaTermo } });
       }
       const obsRep = rep.republicada ? ` Republicação: a 1ª disponibilização foi em ${rep.primeira_disponibilizacao} (publicada em ${rep.primeira_publicacao}).` : '';
-      return [201, { prazo, base_sugerida: sug.base, aviso_republicacao: rep.aviso_republicacao, avisos: avisosDoCalendario(calendario, tribunal, inicio, vencimento), observacao: `Disponibilizada em ${i.data_disponibilizacao}, publicada em ${i.data_publicacao}; o prazo começa no 1º dia útil seguinte ao início (${inicio}).${obsRep} Vencimento estimado: confira no tribunal.` }];
+      return [201, { prazo, base_sugerida: sug.base, aviso_republicacao: rep.aviso_republicacao, avisos: calc.avisos, observacao: `Disponibilizada em ${i.data_disponibilizacao}, publicada em ${i.data_publicacao}; o prazo começa no 1º dia útil seguinte ao início (${inicio}).${obsRep} Vencimento estimado: confira no tribunal.` }];
     }
     if (r[2] === 'tarefa' && m === 'POST') {
       exigirJuridico(u);
@@ -339,7 +349,97 @@ export async function rotasIntimacoes(req, caminho, corpo, u, params) {
       return null; // tratado em rotas-processos (precisa do cadastro de processo)
     }
   }
-  if (caminho === '/api/intimacoes/situacao' && m === 'GET') return [200, { rotina: estadoDjen() }];
+  if (caminho === '/api/intimacoes/situacao' && m === 'GET') {
+    const { fuso } = await lerAjustes();
+    const hojeStr = hojeLocal(new Date(), fuso);
+    const oabs = await linhas(
+      `SELECT o.id, o.numero, o.uf, o.ultima_data, o.consultado_em, o.falhas_seguidas, o.ultimo_erro,
+              us.nome AS usuario_nome,
+              CASE WHEN o.ultima_data IS NULL THEN NULL ELSE ($1::date - o.ultima_data::date) END AS lacuna_dias
+       FROM oabs_monitoradas o
+       LEFT JOIN usuarios us ON us.id = o.usuario_id
+       WHERE o.ativo
+       ORDER BY o.falhas_seguidas DESC, o.ultima_data NULLS FIRST`,
+      [hojeStr],
+    );
+    const procStats = await linha(
+      `SELECT count(*) FILTER (WHERE monitorar AND arquivado_em IS NULL)::int AS monitorados,
+              count(*) FILTER (WHERE monitorar AND arquivado_em IS NULL AND falhas_seguidas > 0)::int AS com_falha,
+              max(sincronizado_em) AS ultima_sincronizacao
+       FROM processos`,
+    );
+    const mniStats = await linha(
+      `SELECT count(*)::int AS credenciais,
+              count(*) FILTER (WHERE ultimo_erro IS NOT NULL)::int AS com_falha,
+              max(ultimo_uso) AS ultimo_uso
+       FROM credenciais_mni`,
+    );
+    const ultimaCapturaOk = oabs
+      .filter((o) => o.consultado_em && (!o.falhas_seguidas || o.falhas_seguidas === 0))
+      .map((o) => o.consultado_em)
+      .sort()
+      .pop() || null;
+    const periodosNaoConsultados = oabs.filter((o) => o.ultima_data === null || Number(o.lacuna_dias) > 2 || Number(o.falhas_seguidas) > 0);
+    const rotina = estadoDjen();
+    return [200, {
+      rotina,
+      integridade: {
+        data_referencia: hojeStr,
+        ultima_captura_bem_sucedida: ultimaCapturaOk,
+        oabs_monitoradas: oabs.map((o) => ({ ...o, consultando: consultandoDjen(`oab:${u.conta_id}:${o.id}`) })),
+        periodos_nao_consultados: periodosNaoConsultados.length,
+        fontes: [
+          {
+            chave: 'djen',
+            nome: 'DJEN (Diário de Justiça Eletrônico Nacional)',
+            monitoramento_automatico: true,
+            status: oabs.some((o) => o.falhas_seguidas > 0) ? 'atencao' : 'operacional',
+            ultima_captura: ultimaCapturaOk || rotina?.ultima_rodada || null,
+            detalhe: `${oabs.length} OAB(s) ativa(s); ${oabs.filter((o) => o.falhas_seguidas > 0).length} com falha recente.`,
+          },
+          {
+            chave: 'datajud',
+            nome: 'DataJud (Andamentos Processuais CNJ)',
+            monitoramento_automatico: true,
+            status: (procStats?.com_falha || 0) > 0 ? 'atencao' : 'operacional',
+            ultima_captura: procStats?.ultima_sincronizacao || null,
+            detalhe: `${procStats?.monitorados || 0} processo(s) monitorado(s); ${procStats?.com_falha || 0} com falha.`,
+          },
+          {
+            chave: 'mni',
+            nome: 'MNI / PJe (Consulta e Peticionamento)',
+            monitoramento_automatico: (mniStats?.credenciais || 0) > 0,
+            status: (mniStats?.credenciais || 0) === 0 ? 'nao_configurado' : ((mniStats?.com_falha || 0) > 0 ? 'atencao' : 'operacional'),
+            ultima_captura: mniStats?.ultimo_uso || null,
+            detalhe: `${mniStats?.credenciais || 0} credencial(is) ativa(s); ${mniStats?.com_falha || 0} com erro.`,
+          },
+          {
+            chave: 'domicilio_eletronico',
+            nome: 'Domicílio Judicial Eletrônico (CNJ) e DJe estaduais fora do DJEN',
+            monitoramento_automatico: false,
+            status: 'consulta_manual',
+            ultima_captura: null,
+            detalhe: 'Consulta manual: não há captura automática integrada para o Domicílio Judicial Eletrônico nesta versão. Registre eventuais ocorrências manualmente no processo.',
+          },
+        ],
+      },
+    }];
+  }
+  if (caminho === '/api/intimacoes/reprocessar' && m === 'POST') {
+    exigirAdvogado(u);
+    const oabId = inteiro(corpo.oab_id, { campo: 'OAB' });
+    const alvos = oabId
+      ? await linhas('SELECT id, numero, uf FROM oabs_monitoradas WHERE id = $1 AND ativo', [oabId])
+      : await linhas(`SELECT id, numero, uf FROM oabs_monitoradas WHERE ativo AND (falhas_seguidas > 0 OR ultima_data IS NULL OR ultima_data < CURRENT_DATE - 2)`);
+    if (oabId && !alvos.length) falha(404, 'OAB não encontrada ou inativa.');
+    const disparadas = [];
+    for (const o of alvos) {
+      const ok = emSegundoPlano(`oab:${u.conta_id}:${o.id}`, () => consultarOab(u.conta_id, o.id, { manual: true }));
+      disparadas.push({ id: o.id, oab: `${o.numero}/${o.uf}`, iniciada: ok });
+    }
+    await registrarAuditoria({ usuario: u, acao: 'intimacao.reprocessar_captura', entidade: 'oab', detalhes: { disparadas } });
+    return [202, { disparadas, mensagem: disparadas.length ? 'Reprocessamento iniciado em segundo plano.' : 'Nenhuma OAB com falha ou lacuna pendente.' }];
+  }
   return null;
 }
 

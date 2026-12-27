@@ -170,9 +170,24 @@ test('Fase 1: central de publicações multi-atividade, dupla conferência, comp
   const det3 = await req('GET', `/api/intimacoes/${intimacaoId}`, null, cookieDono);
   assert.equal(det3.dados.intimacao.tratada_em, null);
 
-  // 4. Dupla conferência + alteração de data fatal invalida conferência
+  // 4. Dupla conferência (bloqueia autoconferência no modo Escritórios; 2º advogado confere) + alteração de data fatal invalida conferência
   const prazoId = p1.dados.prazo.id;
-  const conf1 = await req('POST', `/api/prazos/${prazoId}/conferir`, { acao: 'conferido', motivo: 'Termo inicial conferido no DJEN' }, cookieDono);
+  const selfConf = await req('POST', `/api/prazos/${prazoId}/conferir`, { acao: 'conferido', motivo: 'Autoconferência' }, cookieDono);
+  assert.equal(selfConf.status, 403, 'modo Escritórios bloqueia autoconferência pelo criador');
+
+  const adv2 = await req('POST', '/api/equipe', {
+    nome: 'Dr. Carlos',
+    email: 'carlos@fase1.test',
+    senha: 'SenhaForte123',
+    papel: 'advogado',
+    oab: '654321/SP',
+  }, cookieDono);
+  assert.equal(adv2.status, 201);
+  const ent2 = await req('POST', '/api/auth/entrar', { email: 'carlos@fase1.test', senha: adv2.dados.senha_provisoria });
+  assert.equal(ent2.status, 200);
+  const cookieAdv2 = ent2.cookie;
+
+  const conf1 = await req('POST', `/api/prazos/${prazoId}/conferir`, { acao: 'conferido', motivo: 'Termo inicial conferido no DJEN' }, cookieAdv2);
   assert.equal(conf1.status, 200);
   assert.ok(conf1.dados.prazo.conferido_em);
 

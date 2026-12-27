@@ -12,6 +12,16 @@ import { fileURLToPath } from 'node:url';
 import { criarBackup, restaurarBackup } from '../src/backup.js';
 
 const API = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+if (fs.existsSync('/usr/lib/postgresql')) {
+  const versoes = fs.readdirSync('/usr/lib/postgresql').sort().reverse();
+  for (const v of versoes) {
+    const binDir = `/usr/lib/postgresql/${v}/bin`;
+    if (fs.existsSync(path.join(binDir, 'initdb')) && !String(process.env.PATH || '').includes(binDir)) {
+      process.env.PATH = `${binDir}:${process.env.PATH || ''}`;
+      break;
+    }
+  }
+}
 const temFerramentas = ['initdb', 'pg_ctl', 'pg_dump', 'pg_restore', 'psql', 'tar'].every((p) => {
   try { execFileSync(p, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; }
 });

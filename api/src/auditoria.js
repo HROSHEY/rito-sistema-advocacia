@@ -44,6 +44,10 @@ export async function montarAuditoriaDiaria() {
     republicacoesPendentes,
     falhasCaptura,
     lembretesProximos,
+    prazosInternosVencidos,
+    falhasCapturaOab,
+    falhasNotificacao,
+    responsavelInativo,
   ] = await Promise.all([
     linhas(`SELECT z.id, z.descricao, z.vencimento, p.numero_cnj
       FROM prazos z LEFT JOIN processos p ON p.id = z.processo_id
@@ -80,6 +84,20 @@ export async function montarAuditoriaDiaria() {
       WHERE z.situacao = 'aberto'
         AND ((z.vencimento - $1::date) = ANY(z.alertas_dias) OR (z.prazo_interno IS NOT NULL AND (z.prazo_interno - $1::date) = ANY(z.alertas_dias)))
       ORDER BY z.vencimento LIMIT 50`, [hoje]),
+    linhas(`SELECT z.id, z.descricao, z.prazo_interno, z.vencimento, r.nome AS responsavel_nome, p.numero_cnj
+      FROM prazos z LEFT JOIN usuarios r ON r.id = z.responsavel_id LEFT JOIN processos p ON p.id = z.processo_id
+      WHERE z.situacao = 'aberto' AND z.prazo_interno IS NOT NULL AND z.prazo_interno < $1::date
+      ORDER BY z.prazo_interno LIMIT 50`, [hoje]),
+    linhas(`SELECT o.id, o.numero, o.uf, o.ultima_data, o.falhas_seguidas, o.ultimo_erro, us.nome AS usuario_nome
+      FROM oabs_monitoradas o LEFT JOIN usuarios us ON us.id = o.usuario_id
+      WHERE o.ativo AND (o.falhas_seguidas > 0 OR o.ultima_data IS NULL OR o.ultima_data < ($1::date - 2))
+      ORDER BY o.falhas_seguidas DESC, o.ultima_data NULLS FIRST LIMIT 30`, [hoje]),
+    linhas(`SELECT id, jid, tipo, erro, tentativas, criado_em
+      FROM wa_fila WHERE situacao = 'erro' ORDER BY criado_em DESC LIMIT 30`),
+    linhas(`SELECT z.id, z.descricao, z.vencimento, r.nome AS responsavel_nome, p.numero_cnj
+      FROM prazos z JOIN usuarios r ON r.id = z.responsavel_id LEFT JOIN processos p ON p.id = z.processo_id
+      WHERE z.situacao = 'aberto' AND r.ativo = false
+      ORDER BY z.vencimento LIMIT 50`),
   ]);
 
   const resumo = {
@@ -92,6 +110,10 @@ export async function montarAuditoriaDiaria() {
     republicacoes_pendentes: republicacoesPendentes.length,
     falhas_captura: falhasCaptura.length,
     lembretes_hoje: lembretesProximos.length,
+    prazos_internos_vencidos: prazosInternosVencidos.length,
+    falhas_captura_oab: falhasCapturaOab.length,
+    falhas_notificacao: falhasNotificacao.length,
+    responsavel_inativo: responsavelInativo.length,
   };
   const total_inconsistencias =
     resumo.sem_responsavel +
@@ -101,7 +123,11 @@ export async function montarAuditoriaDiaria() {
     resumo.vencidos_sem_comprovante +
     resumo.intimacoes_nao_tratadas +
     resumo.republicacoes_pendentes +
-    resumo.falhas_captura;
+    resumo.falhas_captura +
+    resumo.prazos_internos_vencidos +
+    resumo.falhas_captura_oab +
+    resumo.falhas_notificacao +
+    resumo.responsavel_inativo;
 
   return {
     data_referencia: hoje,
@@ -118,6 +144,10 @@ export async function montarAuditoriaDiaria() {
       republicacoes_pendentes: republicacoesPendentes,
       falhas_captura: falhasCaptura,
       lembretes_proximos: lembretesProximos,
+      prazos_internos_vencidos: prazosInternosVencidos,
+      falhas_captura_oab: falhasCapturaOab,
+      falhas_notificacao: falhasNotificacao,
+      responsavel_inativo: responsavelInativo,
     },
   };
 }

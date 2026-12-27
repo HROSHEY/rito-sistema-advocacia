@@ -319,9 +319,33 @@ export interface Prazo {
   intimacao_tribunal?: string | null;
   intimacao_data_publicacao?: string | null;
   numero_cnj?: string | null;
+  processo_tribunal?: string | null;
   cliente_nome?: string | null;
   responsavel_nome?: string | null;
   cumprido_em?: string | null;
+  comarca?: string | null;
+  regra_versao?: string | null;
+  calendario_origem?: {
+    tipo?: string;
+    tribunal?: string | null;
+    comarca?: string | null;
+    comarca_aplicada?: boolean;
+    fonte?: string | null;
+    fontes?: string[];
+    conferido_em?: string | null;
+  } | null;
+  memoria_calculo?: Array<{
+    data: string;
+    dia_semana: string;
+    status: 'computado' | 'excluido';
+    ordem_dia: number | null;
+    categoria: string;
+    motivo: string;
+  }> | null;
+  parametros_calculo?: Record<string, unknown> | null;
+  versao?: number;
+  auditoria_retroativa_status?: string | null;
+  auditoria_retroativa_vencimento?: string | null;
 }
 
 export interface ConferenciaPrazo {
@@ -699,13 +723,40 @@ export const prazosApi = {
     if (opcoes.conferencia) q.set('conferencia', opcoes.conferencia);
     return api<{ prazos: Prazo[] }>(`/api/prazos?${q.toString()}`, { porEquipe: opcoes.porEquipe });
   },
-  calcular: (dados: { inicio: string; dias: number; dias_uteis: boolean; tribunal?: string; processo_id?: number }) =>
+  calcular: (dados: { inicio: string; dias: number; dias_uteis: boolean; tribunal?: string; comarca?: string; processo_id?: number }) =>
     api<{
+      regra_versao?: string;
       vencimento: string;
+      calendario_origem?: Prazo['calendario_origem'];
+      memoria_calculo?: Prazo['memoria_calculo'];
       nao_contados: Array<{ data: string; motivo: string }>;
       avisos?: string[];
       observacao: string;
     }>('/api/prazos/calcular', { method: 'POST', body: dados }),
+  auditoriaRetroativa: () =>
+    api<{
+      total_analisados: number;
+      total_divergencias: number;
+      divergencias: Array<{
+        prazo_id: number;
+        processo_id: number | null;
+        numero_cnj: string | null;
+        descricao: string;
+        tribunal: string | null;
+        comarca: string | null;
+        inicio: string;
+        dias: number;
+        dias_uteis: boolean;
+        vencimento_atual: string;
+        vencimento_calculado: string;
+        data_mais_proxima: string;
+        alerta_preventivo: string;
+        auditoria_retroativa_status: string;
+        regra_versao: string;
+      }>;
+    }>('/api/prazos/auditoria-retroativa'),
+  validarAuditoriaRetroativa: (id: number, dados: { acao: 'aplicar_calculado' | 'manter_atual'; motivo?: string }) =>
+    api<{ prazo: Prazo }>(`/api/prazos/${id}/validar-auditoria-retroativa`, { method: 'POST', body: dados }),
   criar: (dados: {
     descricao: string;
     processo_id?: number;

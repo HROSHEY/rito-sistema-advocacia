@@ -11,17 +11,21 @@ export const REGRAS_ETAPAS_PADRAO = {
   bloquear_saltos: true,
   exigir_conferencia_para_aprovar: true,
   permitir_excecao_autorizada: true,
+  dupla_conferencia_obrigatoria: true,
 };
 
 function normalizarRegrasEtapas(raw, modoOperacao) {
   const base = modoOperacao === 'individual'
-    ? { bloquear_saltos: false, exigir_conferencia_para_aprovar: false, permitir_excecao_autorizada: true }
+    ? { bloquear_saltos: false, exigir_conferencia_para_aprovar: false, permitir_excecao_autorizada: true, dupla_conferencia_obrigatoria: false }
     : REGRAS_ETAPAS_PADRAO;
   if (!raw || typeof raw !== 'object') return { ...base };
   return {
     bloquear_saltos: typeof raw.bloquear_saltos === 'boolean' ? raw.bloquear_saltos : base.bloquear_saltos,
     exigir_conferencia_para_aprovar: typeof raw.exigir_conferencia_para_aprovar === 'boolean' ? raw.exigir_conferencia_para_aprovar : base.exigir_conferencia_para_aprovar,
     permitir_excecao_autorizada: typeof raw.permitir_excecao_autorizada === 'boolean' ? raw.permitir_excecao_autorizada : base.permitir_excecao_autorizada,
+    dupla_conferencia_obrigatoria: modoOperacao === 'individual'
+      ? false
+      : (typeof raw.dupla_conferencia_obrigatoria === 'boolean' ? raw.dupla_conferencia_obrigatoria : base.dupla_conferencia_obrigatoria),
   };
 }
 
