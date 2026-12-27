@@ -211,8 +211,27 @@ export const intimacoesApi = {
       body: dados,
     }),
   situacao: () =>
-    api<{ rotina: { rodando: boolean; ultima_rodada: string | null; processadas: number } }>(
-      '/api/intimacoes/situacao',
+    api<{
+      rotina: { rodando: boolean; ultima_rodada: string | null; processadas: number };
+      integridade?: {
+        data_referencia: string;
+        ultima_captura_bem_sucedida: string | null;
+        periodos_nao_consultados: number;
+        oabs_monitoradas: Array<OabMonitorada & { lacuna_dias: number | null; consultando: boolean }>;
+        fontes: Array<{
+          chave: string;
+          nome: string;
+          monitoramento_automatico: boolean;
+          status: string;
+          ultima_captura: string | null;
+          detalhe: string;
+        }>;
+      };
+    }>('/api/intimacoes/situacao'),
+  reprocessar: (oab_id?: number) =>
+    api<{ disparadas: Array<{ id: number; oab: string; iniciada: boolean }>; mensagem: string }>(
+      '/api/intimacoes/reprocessar',
+      { method: 'POST', body: oab_id ? { oab_id } : {} },
     ),
 };
 

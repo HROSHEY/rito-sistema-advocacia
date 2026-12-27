@@ -144,13 +144,17 @@ before(async () => {
 });
 
 after(async () => {
+  api.closeAllConnections?.();
   await new Promise((ok) => api.close(ok));
   const { fecharBanco } = await import('../src/db.js');
   await fecharBanco();
   await socket.stop();
   await pglite.close();
+  servidorDj.closeAllConnections?.();
   servidorDj.close();
+  servidorDjen.closeAllConnections?.();
   servidorDjen.close();
+  servidorOllama.closeAllConnections?.();
   servidorOllama.close();
 });
 

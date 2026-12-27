@@ -28,6 +28,7 @@ export interface RegrasEtapas {
   bloquear_saltos: boolean;
   exigir_conferencia_para_aprovar: boolean;
   permitir_excecao_autorizada: boolean;
+  dupla_conferencia_obrigatoria?: boolean;
 }
 
 export interface Ajustes {

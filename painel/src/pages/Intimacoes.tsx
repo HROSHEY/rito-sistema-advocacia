@@ -1168,6 +1168,13 @@ function AbaOabs({
   const podeAdvogar = sessao.permissoes.advogado;
   const ehDono = sessao.usuario.papel === 'dono';
   const [oabs, setOabs] = useState<OabMonitorada[]>([]);
+  const [integridade, setIntegridade] = useState<{
+    data_referencia: string;
+    ultima_captura_bem_sucedida: string | null;
+    periodos_nao_consultados: number;
+    fontes: Array<{ chave: string; nome: string; monitoramento_automatico: boolean; status: string; ultima_captura: string | null; detalhe: string }>;
+  } | null>(null);
+  const [reprocessando, setReprocessando] = useState(false);
   const [carregando, setCarregando] = useState(true);
   const [nova, setNova] = useState(sessao.usuario.oab ?? '');
   const [usuarioId, setUsuarioId] = useState('');
@@ -1177,11 +1184,27 @@ function AbaOabs({
   async function carregar(silencioso = false) {
     if (!silencioso) setCarregando(true);
     try {
-      setOabs((await oabsApi.listar()).oabs);
+      const [resOabs, resSit] = await Promise.all([oabsApi.listar(), intimacoesApi.situacao()]);
+      setOabs(resOabs.oabs);
+      if (resSit.integridade) setIntegridade(resSit.integridade);
     } catch (e) {
       setErro(mensagemDe(e, 'Erro ao carregar as OABs.'));
     } finally {
       setCarregando(false);
+    }
+  }
+
+  async function reprocessarFalhas() {
+    setReprocessando(true);
+    setErro(null);
+    try {
+      const r = await intimacoesApi.reprocessar();
+      setAviso(r.mensagem);
+      await carregar(true);
+    } catch (e) {
+      setErro(mensagemDe(e, 'Erro ao reprocessar OABs.'));
+    } finally {
+      setReprocessando(false);
     }
   }
 
@@ -1287,6 +1310,44 @@ function AbaOabs({
               O DJEN é consultado a cada 6 horas. A 1ª consulta busca os últimos 30 dias; só as dos últimos 5 dias entram como novas.
             </p>
           </form>
+        </section>
+      )}
+
+      {integridade && (
+        <section className="card-superficie rounded-[26px] p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#1c2026]">Integridade da Captura e Fontes Oficiais</h2>
+              <p className="text-[11px] text-neutral-500">
+                Última captura bem-sucedida:{' '}
+                <strong>{integridade.ultima_captura_bem_sucedida ? new Date(integridade.ultima_captura_bem_sucedida).toLocaleString('pt-BR') : 'Ainda não registrada'}</strong>
+                {' · '}Períodos/OABs com lacuna ou falha: <strong>{integridade.periodos_nao_consultados}</strong>
+              </p>
+            </div>
+            {podeAdvogar && (
+              <button
+                type="button"
+                disabled={reprocessando}
+                onClick={() => void reprocessarFalhas()}
+                className={botaoSecundario}
+              >
+                {reprocessando ? 'Reprocessando...' : 'Reprocessar falhas / lacunas'}
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {integridade.fontes.map((f) => (
+              <div key={f.chave} className="rounded-2xl border border-black/[0.07] bg-[#faf9f7] p-3 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-[#1c2026]">{f.nome}</strong>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${f.monitoramento_automatico ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}`}>
+                    {f.monitoramento_automatico ? 'Automática' : 'Consulta manual'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-neutral-600">{f.detalhe}</div>
+              </div>
+            ))}
+          </div>
         </section>
       )}
 

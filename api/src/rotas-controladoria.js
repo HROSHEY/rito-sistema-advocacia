@@ -8,7 +8,7 @@ import { booleano, data, falha, inteiro, opcao, texto } from './http.js';
 import { exigirAdvogado, exigirDono, exigirJuridico, exigirMembro } from './auth.js';
 import { registrarAuditoria } from './auditoria.js';
 import { lerAjustes } from './ajustes.js';
-import { calcularVencimento } from './datas.js';
+import { calcularPrazoCompleto } from './calculadora-prazos.js';
 
 const MODELOS_PADRAO = [
   {
@@ -315,9 +315,15 @@ export async function rotasControladoria(req, caminho, corpo, u, params) {
     if (prazoId && novoTermo) {
       const z = await linha('SELECT * FROM prazos WHERE id = $1 AND processo_id = $2', [prazoId, procId]);
       if (!z) falha(404, 'Prazo informado não pertence a este processo.');
-      const { feriados } = await lerAjustes();
-      vencSugerido = data(corpo.novo_vencimento, { campo: 'novo vencimento' })
-        || calcularVencimento(novoTermo, z.dias, { diasUteis: z.dias_uteis, feriados });
+      const calc = await calcularPrazoCompleto({
+        inicio: novoTermo,
+        dias: z.dias,
+        diasUteis: z.dias_uteis,
+        tribunal: proc.tribunal,
+        comarca: z.comarca,
+        processoId: procId,
+      });
+      vencSugerido = data(corpo.novo_vencimento, { campo: 'novo vencimento' }) || calc.vencimento;
       vencAnterior = String(z.vencimento).slice(0, 10);
       recalculoStatus = 'pendente_aprovacao';
       const maisProxima = vencAnterior <= vencSugerido ? vencAnterior : vencSugerido;
@@ -358,11 +364,37 @@ export async function rotasControladoria(req, caminho, corpo, u, params) {
       if (acao === 'aprovar') {
         const z = await linha('SELECT * FROM prazos WHERE id = $1 AND processo_id = $2', [oc.prazo_id, oc.processo_id]);
         if (!z) falha(404, 'Prazo vinculado não encontrado.');
-        await query(`INSERT INTO prazos_historico (prazo_id, vencimento_antes, vencimento_depois, motivo, usuario_id) VALUES ($1, $2, $3, $4, $5)`,
-          [z.id, z.vencimento, oc.vencimento_sugerido, `Ocorrência aprovada (${oc.tipo}): ${oc.motivo}${motivo ? ` | Validação: ${motivo}` : ''}`, u.id]);
+        const calc = oc.novo_termo_inicial
+          ? await calcularPrazoCompleto({ inicio: String(oc.novo_termo_inicial).slice(0, 10), dias: z.dias, diasUteis: z.dias_uteis, comarca: z.comarca, processoId: oc.processo_id })
+          : null;
+        await query(`INSERT INTO prazos_historico (prazo_id, vencimento_antes, vencimento_depois, motivo, usuario_id, parametros_antes, parametros_depois) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            z.id,
+            z.vencimento,
+            oc.vencimento_sugerido,
+            `Ocorrência aprovada (${oc.tipo}): ${oc.motivo}${motivo ? ` | Validação: ${motivo}` : ''}`,
+            u.id,
+            z.parametros_calculo ? JSON.stringify(z.parametros_calculo) : null,
+            calc?.parametros_calculo ? JSON.stringify(calc.parametros_calculo) : null,
+          ]);
         prazoAtualizado = await linha(
-          `UPDATE prazos SET inicio = $2, vencimento = $3, conferido_por = $4, conferido_em = now() WHERE id = $1 RETURNING *`,
-          [z.id, oc.novo_termo_inicial, oc.vencimento_sugerido, u.id],
+          `UPDATE prazos SET inicio = $2, vencimento = $3, conferido_por = $4, conferido_em = now(),
+            regra_versao = COALESCE($5, regra_versao),
+            calendario_origem = COALESCE($6::jsonb, calendario_origem),
+            memoria_calculo = COALESCE($7::jsonb, memoria_calculo),
+            parametros_calculo = COALESCE($8::jsonb, parametros_calculo),
+            versao = versao + 1
+           WHERE id = $1 RETURNING *`,
+          [
+            z.id,
+            oc.novo_termo_inicial,
+            oc.vencimento_sugerido,
+            u.id,
+            calc?.regra_versao || null,
+            calc?.calendario_origem ? JSON.stringify(calc.calendario_origem) : null,
+            calc?.memoria_calculo ? JSON.stringify(calc.memoria_calculo) : null,
+            calc?.parametros_calculo ? JSON.stringify(calc.parametros_calculo) : null,
+          ],
         );
       }
       return linha(

@@ -365,12 +365,23 @@ export async function rotasConta(req, caminho, corpo, u) {
     const ativo = corpo.ativo === undefined ? alvo.ativo : corpo.ativo;
     const novo = await linha(`UPDATE usuarios SET cargo_id = CASE WHEN papel <> $2 THEN NULL ELSE cargo_id END, papel = $2, acesso_processos = $3, ativo = $4 WHERE id = $1
       RETURNING id, nome, email, papel, oab, ativo, acesso_processos`, [alvo.id, papel, acesso, ativo]);
+    let pendencias = null;
+    let aviso = null;
     if (!ativo) {
       // desativado: sai de tudo, inclusive dos tokens de API
       await query('DELETE FROM sessoes WHERE usuario_id = $1', [alvo.id]);
       await query('UPDATE tokens_api SET revogado_em = now() WHERE usuario_id = $1 AND revogado_em IS NULL', [alvo.id]);
+      const pCont = await linha(`SELECT
+        (SELECT count(*)::int FROM prazos WHERE responsavel_id = $1 AND situacao = 'aberto') AS prazos_abertos,
+        (SELECT count(*)::int FROM tarefas WHERE responsavel_id = $1 AND situacao = 'aberta') AS tarefas_abertas,
+        (SELECT count(*)::int FROM processos WHERE responsavel_id = $1 AND arquivado_em IS NULL) AS processos_responsavel`, [alvo.id]);
+      pendencias = pCont;
+      const totalPend = (pCont?.prazos_abertos || 0) + (pCont?.tarefas_abertas || 0) + (pCont?.processos_responsavel || 0);
+      if (totalPend > 0) {
+        aviso = `Atenção: ${alvo.nome} foi desativado(a), mas possui ${pCont.prazos_abertos} prazo(s) aberto(s), ${pCont.tarefas_abertas} tarefa(s) e ${pCont.processos_responsavel} processo(s). Reatribua pela Controladoria.`;
+      }
     }
-    return [200, { usuario: { ...novo, papel_rotulo: PAPEIS[novo.papel].rotulo } }];
+    return [200, { usuario: { ...novo, papel_rotulo: PAPEIS[novo.papel].rotulo }, pendencias, aviso }];
   }
   // processos que uma pessoa da equipe vê no modo "selecionados" (o responsável marca)
   if ((r = caminho.match(/^\/api\/equipe\/(\d+)\/processos$/))) {

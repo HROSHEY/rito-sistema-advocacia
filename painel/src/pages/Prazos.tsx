@@ -140,7 +140,31 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
   const [dispensando, setDispensando] = useState(false);
   const [tipoBaixa, setTipoBaixa] = useState<'dispensa' | 'cancelado' | 'perda_objeto' | 'outro'>('dispensa');
   const [motivoDispensa, setMotivoDispensa] = useState('');
-  const [previaCalc, setPreviaCalc] = useState<{ vencimento: string; observacao: string } | null>(null);
+  const [previaCalc, setPreviaCalc] = useState<{
+    vencimento: string;
+    observacao: string;
+    regra_versao?: string;
+    calendario_origem?: Prazo['calendario_origem'];
+    memoria_calculo?: Prazo['memoria_calculo'];
+    avisos?: string[];
+  } | null>(null);
+  const [modalAuditoria, setModalAuditoria] = useState(false);
+  const [auditoriaRetro, setAuditoriaRetro] = useState<{
+    total_analisados: number;
+    total_divergencias: number;
+    divergencias: Array<{
+      prazo_id: number;
+      numero_cnj: string | null;
+      descricao: string;
+      tribunal: string | null;
+      vencimento_atual: string;
+      vencimento_calculado: string;
+      data_mais_proxima: string;
+      alerta_preventivo: string;
+      auditoria_retroativa_status: string;
+    }>;
+  } | null>(null);
+  const [carregandoAuditoria, setCarregandoAuditoria] = useState(false);
   const [erroModal, setErroModal] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
 
@@ -265,10 +289,51 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
     if (!inicioCalc || !n || n <= 0) return;
     setErroModal(null);
     try {
-      const r = await prazosApi.calcular({ inicio: inicioCalc, dias: n, dias_uteis: diasUteis });
-      setPreviaCalc({ vencimento: r.vencimento, observacao: r.observacao });
+      const r = await prazosApi.calcular({
+        inicio: inicioCalc,
+        dias: n,
+        dias_uteis: diasUteis,
+        processo_id: processoId ? Number(processoId) : undefined,
+      });
+      setPreviaCalc({
+        vencimento: r.vencimento,
+        observacao: r.observacao,
+        regra_versao: r.regra_versao,
+        calendario_origem: r.calendario_origem,
+        memoria_calculo: r.memoria_calculo,
+        avisos: r.avisos,
+      });
     } catch (err) {
       setErroModal(err instanceof ErroApi ? err.message : 'Erro ao calcular vencimento.');
+    }
+  }
+
+  async function abrirAuditoriaRetroativa() {
+    setModalAuditoria(true);
+    setCarregandoAuditoria(true);
+    try {
+      const r = await prazosApi.auditoriaRetroativa();
+      setAuditoriaRetro(r);
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : 'Erro ao executar auditoria retroativa.');
+    } finally {
+      setCarregandoAuditoria(false);
+    }
+  }
+
+  async function resolverAuditoria(prazoId: number, acao: 'aplicar_calculado' | 'manter_atual') {
+    let motivo: string | undefined;
+    if (acao === 'manter_atual') {
+      const resp = window.prompt('Informe a justificativa jurídica (mínimo 5 caracteres) para manter a data atual:');
+      if (!resp || resp.trim().length < 5) return;
+      motivo = resp.trim();
+    }
+    try {
+      await prazosApi.validarAuditoriaRetroativa(prazoId, { acao, motivo });
+      await abrirAuditoriaRetroativa();
+      await carregar();
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : 'Erro ao validar auditoria retroativa.');
     }
   }
 
@@ -626,6 +691,13 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                       Modo Individual
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => void abrirAuditoriaRetroativa()}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-black/15 bg-white hover:bg-neutral-50 text-[#1c2026] px-3 py-2 text-xs font-medium transition cursor-pointer"
+                  >
+                    Auditoria retroativa
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1100,6 +1172,37 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                 </div>
               )}
 
+              {/* Memória de cálculo e regra versionada */}
+              {(selecionado.regra_versao || selecionado.memoria_calculo?.length) && (
+                <div className="pt-2 border-t border-black/[0.06] space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+                    Memória de cálculo
+                  </div>
+                  <div className="text-[11px] text-neutral-600">
+                    Regra: <strong>{selecionado.regra_versao || 'CPC-2015-v1'}</strong>
+                    {selecionado.calendario_origem?.tribunal ? ` · Tribunal: ${selecionado.calendario_origem.tribunal.toUpperCase()}` : ''}
+                    {selecionado.calendario_origem?.tipo === 'tribunal_oficial' ? ' (Calendário oficial)' : ' (Feriados nacionais/locais)'}
+                  </div>
+                  {Array.isArray(selecionado.memoria_calculo) && selecionado.memoria_calculo.length > 0 && (
+                    <details className="rounded-xl bg-[#faf9f7] p-2 text-[11px]">
+                      <summary className="cursor-pointer font-medium text-[#1c2026]">
+                        Ver {selecionado.memoria_calculo.length} dias da contagem
+                      </summary>
+                      <ul className="mt-1.5 max-h-44 overflow-y-auto space-y-1">
+                        {selecionado.memoria_calculo.map((m, idx) => (
+                          <li key={idx} className="flex items-center justify-between gap-2">
+                            <span className={m.status === 'computado' ? 'text-emerald-800 font-medium' : 'text-neutral-500'}>
+                              {formatarDataCurta(m.data)} ({m.dia_semana.slice(0, 3)})
+                            </span>
+                            <span className="text-right text-neutral-600 truncate">{m.motivo}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
+              )}
+
               {/* Histórico de alterações */}
               <div className="pt-2 border-t border-black/[0.06] space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
@@ -1126,6 +1229,72 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
           )}
         </aside>
       </div>
+
+      {/* Modal: Auditoria retroativa de prazos ativos */}
+      {modalAuditoria && (
+        <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-[26px] bg-white p-6 shadow-xl border border-black/10 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-[#1c2026]">Auditoria Retroativa de Prazos Ativos</h3>
+              <button
+                type="button"
+                onClick={() => setModalAuditoria(false)}
+                className="p-1.5 rounded-full hover:bg-neutral-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {carregandoAuditoria ? (
+              <p className="text-xs text-neutral-500">Recalculando prazos abertos com o motor unificado...</p>
+            ) : !auditoriaRetro ? null : (
+              <div className="space-y-3">
+                <div className="rounded-xl bg-[#faf9f7] p-3 text-xs text-neutral-700">
+                  Analisados: <strong>{auditoriaRetro.total_analisados}</strong> prazo(s) · Divergências:{' '}
+                  <strong>{auditoriaRetro.total_divergencias}</strong>. Nenhum vencimento foi alterado automaticamente.
+                </div>
+                {auditoriaRetro.divergencias.length === 0 ? (
+                  <p className="text-xs text-emerald-700 font-medium">Nenhuma divergência encontrada nos prazos ativos.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {auditoriaRetro.divergencias.map((d) => (
+                      <div key={d.prazo_id} className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="text-[#1c2026]">{d.descricao}</strong>
+                          <span className="text-[11px] text-neutral-500">{d.numero_cnj || 'Sem processo'}</span>
+                        </div>
+                        <div className="text-amber-950">{d.alerta_preventivo}</div>
+                        <div className="flex flex-wrap gap-3 text-[11px]">
+                          <span>Atual: <strong>{formatarDataCurta(d.vencimento_atual)}</strong></span>
+                          <span>Calculado: <strong>{formatarDataCurta(d.vencimento_calculado)}</strong></span>
+                          <span>Mais próxima: <strong>{formatarDataCurta(d.data_mais_proxima)}</strong></span>
+                        </div>
+                        {sessao.permissoes.advogado && (
+                          <div className="flex gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => void resolverAuditoria(d.prazo_id, 'aplicar_calculado')}
+                              className="rounded-full bg-[#1c2026] text-white px-3 py-1 text-[11px] font-medium cursor-pointer"
+                            >
+                              Aplicar cálculo oficial
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void resolverAuditoria(d.prazo_id, 'manter_atual')}
+                              className="rounded-full border border-black/15 bg-white text-[#1c2026] px-3 py-1 text-[11px] font-medium cursor-pointer"
+                            >
+                              Manter atual (justificar)
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Modal: Novo prazo */}
       {modalNovo && (
@@ -1270,9 +1439,32 @@ export function PaginaPrazos({ sessao, buscaGlobal, onAtualizarResumo, embutida 
                     </button>
                   </div>
                   {previaCalc && (
-                    <div className="rounded-xl bg-[#f8eadc] px-3 py-2 text-xs text-[#6f351e]">
-                      Vencimento estimado: <strong>{formatarDataCurta(previaCalc.vencimento)}</strong>.{' '}
-                      <span className="opacity-80">{previaCalc.observacao}</span>
+                    <div className="rounded-xl bg-[#f8eadc] px-3 py-2 text-xs text-[#6f351e] space-y-1">
+                      <div>
+                        Vencimento estimado: <strong>{formatarDataCurta(previaCalc.vencimento)}</strong>
+                        {previaCalc.regra_versao ? ` (${previaCalc.regra_versao})` : ''}.{' '}
+                        <span className="opacity-80">{previaCalc.observacao}</span>
+                      </div>
+                      {previaCalc.avisos && previaCalc.avisos.length > 0 && (
+                        <div className="text-[11px] opacity-90">{previaCalc.avisos.join(' ')}</div>
+                      )}
+                      {previaCalc.memoria_calculo && previaCalc.memoria_calculo.length > 0 && (
+                        <details className="text-[11px]">
+                          <summary className="cursor-pointer font-semibold">
+                            Memória de cálculo ({previaCalc.memoria_calculo.length} dias)
+                          </summary>
+                          <ul className="mt-1 max-h-36 overflow-y-auto space-y-0.5 bg-white/60 rounded-lg p-2">
+                            {previaCalc.memoria_calculo.map((m, idx) => (
+                              <li key={idx} className="flex justify-between gap-2">
+                                <span className={m.status === 'computado' ? 'font-medium text-emerald-900' : 'text-neutral-600'}>
+                                  {formatarDataCurta(m.data)}
+                                </span>
+                                <span className="truncate">{m.motivo}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                     </div>
                   )}
                 </div>
